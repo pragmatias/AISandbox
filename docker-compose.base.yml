@@ -1,0 +1,97 @@
+# Sandbox IA : service "agent" (outil lancé) + service "proxy" (seule sortie réseau).
+# Variables fournies par bash_fun.sh : SANDBOX_HOME, PROJECT_DIR, HOST_UID, HOST_GID,
+# SBX_IMAGE, SBX_ALLOW_FILE. Les montages dépendant de l'hôte (binaires, SSH, fichiers
+# de ~/.claude, masquage des secrets, hooks git) sont ajoutés par le wrapper (_sbx_*_args).
+# Avant chaque lancement, _sbx_check_config refuse toute configuration (base + sandbox.yml du
+# projet) qui affaiblirait le durcissement ou le réseau ci-dessous.
+
+services:
+  agent:
+    image: ${SBX_IMAGE:-ai-sandbox:latest}
+    stdin_open: true
+    tty: true
+    init: true
+    hostname: sbx
+    working_dir: ${PROJECT_DIR}
+
+    # --- Durcissement : aucune capability, pas d'élévation (sudo -> sbx-root) ---
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: ${SBX_MEM:-8g}
+    cpus: ${SBX_CPUS:-4}
+    pids_limit: 512
+
+    # --- Réseau : uniquement le réseau interne, sortie via le proxy ---
+    networks: [sbx-internal]
+    depends_on:
+      proxy:
+        condition: service_healthy
+
+    volumes:
+      # --- Répertoire du projet courant ---
+      - ${PROJECT_DIR}:${PROJECT_DIR}
+
+      # --- Claude Code : ~/.claude est un tmpfs (voir tmpfs ci-dessous) ---
+      - ${HOME}/.claude.json:/home/dev/.claude.json
+
+      # --- OpenCode : config en ro (permissions forcées par OPENCODE_CONFIG_CONTENT) ---
+      - ${HOME}/.config/opencode:/home/dev/.config/opencode:ro
+      - ${HOME}/.local/share/opencode:/home/dev/.local/share/opencode
+      - ${HOME}/.local/state/opencode:/home/dev/.local/state/opencode
+
+      # --- Portctl : état en rw (jeton, conversations) ; local-tools/ et config.json
+      #     sont recouverts en ro par le wrapper ---
+      - ${HOME}/.config/portctl:/home/dev/.config/portctl
+
+      # --- Git / SSH (clés privées jamais montées ; ~/.ssh/config et *.pub : wrapper) ---
+      - ${HOME}/.gitconfig:/home/dev/.gitconfig:ro
+      - ${SANDBOX_HOME}/state/known_hosts:/home/dev/.ssh/known_hosts
+
+      # --- Caches persistants, isolés par projet (volumes préfixés par le projet compose) ---
+      - sbx-cache:/home/dev/.cache
+      - sbx-npm:/home/dev/.npm
+
+    tmpfs:
+      # ~/.claude : inscriptible mais éphémère (verrous, fichiers temporaires de Claude Code).
+      # Le wrapper y monte chaque entrée du ~/.claude de l'hôte : ro par défaut, rw pour l'état
+      # de session, aucune pour les rouages des instances de l'hôte (listes _SBX_CLAUDE_* de
+      # bash_fun.sh). Déclaré ici car `docker compose run` n'a pas d'option --tmpfs.
+      - /home/dev/.claude:uid=${HOST_UID:-1000},gid=${HOST_GID:-1000},mode=700
+
+    environment:
+      - TERM=xterm-256color
+      - DISABLE_AUTOUPDATER=1
+      - CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+      - OPENCODE_CONFIG_CONTENT={"permissions":[{"action":"*","resource":"*","effect":"allow"}]}
+      - HTTP_PROXY=http://proxy:3128
+      - HTTPS_PROXY=http://proxy:3128
+      - http_proxy=http://proxy:3128
+      - https_proxy=http://proxy:3128
+      - NO_PROXY=localhost,127.0.0.1,proxy
+      - no_proxy=localhost,127.0.0.1,proxy
+      - NODE_USE_ENV_PROXY=1
+
+  proxy:
+    image: ${SBX_PROXY_IMAGE:-ubuntu/squid:latest}
+    networks: [sbx-internal, sbx-egress]
+    volumes:
+      - ${SANDBOX_HOME}/proxy/squid.conf:/etc/squid/squid.conf:ro
+      - ${SANDBOX_HOME}/proxy/allowlist.txt:/etc/squid/allowlist.txt:ro
+      - ${SBX_ALLOW_FILE:-/dev/null}:/etc/squid/allowlist.project.txt:ro
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/3128' 2>/dev/null"]
+      # Tests rapprochés au démarrage (Docker Engine ≥ 25) pour ne pas retarder l'agent
+      start_period: 15s
+      start_interval: 250ms
+      interval: 30s
+      timeout: 2s
+      retries: 3
+
+networks:
+  sbx-internal:
+    internal: true
+  sbx-egress: {}
+
+volumes:
+  sbx-cache: {}
+  sbx-npm: {}

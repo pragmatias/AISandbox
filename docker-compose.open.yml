@@ -1,0 +1,12 @@
+# Override chargé avec SBX_NET=open : accès Internet direct, sans filtrage.
+# Le proxy reste démarré (git en SSH continue de passer par lui).
+# Les contrôles de durcissement de _sbx_check_config restent actifs.
+services:
+  agent:
+    networks: [sbx-internal, sbx-egress]
+    environment:
+      - HTTP_PROXY=
+      - HTTPS_PROXY=
+      - http_proxy=
+      - https_proxy=
+      - NODE_USE_ENV_PROXY=

@@ -1,0 +1,29 @@
+# Domaines joignables depuis TOUTES les sandboxes (un par ligne).
+# ".domaine" couvre le domaine et ses sous-domaines : ne pas lister "x.com" et ".x.com" ensemble.
+# Ajouts propres à un projet : sbx-allow <domaine> (fichier hors du projet).
+
+# Claude Code (API, OAuth, rafraîchissement du jeton)
+.anthropic.com
+.claude.ai
+.claude.com
+
+# OpenCode + catalogue de modèles
+# Ajoutez ici les fournisseurs configurés dans OpenCode (openrouter.ai, api.openai.com…)
+.opencode.ai
+models.dev
+
+# Portctl : à compléter (consultez "sbx-netlog" ou le rapport de fin de session)
+
+# Git / GitHub
+# Pour un projet sensible, retirez ces lignes et ajoutez-les uniquement par projet.
+.github.com
+.githubusercontent.com
+
+# Registres de paquets
+registry.npmjs.org
+pypi.org
+files.pythonhosted.org
+
+# Dépôts Ubuntu (apt dans sbx-root)
+archive.ubuntu.com
+security.ubuntu.com
