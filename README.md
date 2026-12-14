@@ -17,7 +17,7 @@ flowchart LR
         projet["Projet courant"]
         cfg["~/.gitconfig,<br/>~/.ssh/config, *.pub"]
         mods["Modules actifs<br/>claude, opencode, portctl, vscode :<br/>binaires, configs, domaines"]
-        conf["Config du projet<br/>$SANDBOX_HOME/projects/ID"]
+        conf["Config du projet<br/>$AISBX_HOME/projects/ID"]
     end
 
     subgraph dock["Docker : projet Compose aisbx-ID"]
@@ -72,7 +72,7 @@ flowchart LR
 | Un projet reçoit les identifiants d'un outil dont il n'a pas besoin | Seuls les **modules actifs** sont montés (binaire, configs, domaines). La commande d'un module inactif est refusée (voir « Modules »). |
 | L'agent installe du code exécuté plus tard **sur l'hôte** (hooks, skills, plugins, statusline, MCP) | `~/.config/opencode` en **lecture seule**. Dans le conteneur, `~/.claude` est un `tmpfs` (créations éphémères) où chaque entrée de l'hôte est montée en **lecture seule**, sauf l'état des sessions (écriture). `local-tools/` et `config.json` de Portctl sont en lecture seule. |
 | L'agent pilote les **sessions Claude de l'hôte** (sockets, registre de sessions, jetons IDE) | `daemon/`, `sessions/`, `ide/`, `bridge-spawn/`, `ssh/`, `seed-admin/`, `.cc-writes/` et `shell-snapshots/` ne sont jamais montés : la sandbox n'en voit que ses propres versions, vides et éphémères. |
-| L'agent élargit sa propre sandbox | La config par projet est stockée dans `$SANDBOX_HOME/projects/`, **hors du projet**. Le lancement est refusé si le projet contient `$HOME` ou le dépôt de la sandbox. |
+| L'agent élargit sa propre sandbox | La config par projet est stockée dans `$AISBX_HOME/projects/`, **hors du projet**. Le lancement est refusé si le projet contient `$HOME` ou le dépôt de la sandbox. |
 | Pièges dans le projet (`.git/hooks`, `core.fsmonitor`, `.mcp.json`, `.claude/settings.json`, `.vscode/tasks.json` et `launch.json`, `.devcontainer/`, `.envrc`, `mcpServers` / `allowedTools` / `hasTrustDialogAccepted` de `~/.claude.json`, mémoire Claude du projet) | `.git/hooks` est en lecture seule, et un **audit de fin de session** signale toute modification de ces fichiers, quels que soient les modules actifs de la session. |
 | Vol des **clés SSH** | Les clés privées ne sont jamais montées (seulement `~/.ssh/config` et les `*.pub`). L'agent SSH n'est relayé qu'avec `AISBX_SSH=1`. |
 | **Exfiltration** réseau | Réseau Docker interne sans route vers l'extérieur ; seule sortie : un proxy squid qui n'autorise que les domaines listés (impossible à contourner, même en root). Avant chaque lancement, la configuration Compose résolue est vérifiée : un `sandbox.yml` qui donnerait une autre sortie à l'agent bloque le lancement. |
@@ -100,7 +100,7 @@ Installez sur WSL2 les outils que vous utilisez (`claude`, `opencode`, `portctl`
 
 Les commandes `aisbx-*` sont des fonctions shell, définies dans `bash_fun.sh`. Il faut les charger dans chaque terminal WSL2 (et non sous Windows), à l'aide de deux lignes :
 
-- `export SANDBOX_HOME=…` : chemin absolu du dépôt Sandbox, c'est-à-dire le dossier qui contient `docker-compose.base.yml`. Adaptez `$HOME/Work/Sandbox` à votre emplacement. Ne redéfinissez pas `HOME`. Sans `SANDBOX_HOME`, toute commande `aisbx-*` s'arrête avec « SANDBOX_HOME doit pointer vers le dépôt de la sandbox ».
+- `export AISBX_HOME=…` : chemin absolu du dépôt Sandbox, c'est-à-dire le dossier qui contient `docker-compose.base.yml`. Adaptez `$HOME/Work/Sandbox` à votre emplacement. Ne redéfinissez pas `HOME`. Sans `AISBX_HOME`, toute commande `aisbx-*` s'arrête avec « AISBX_HOME doit pointer vers le dépôt de la sandbox ».
 - `source …/bash_fun.sh` : charge les fonctions `aisbx-*`. La garde `[ -f … ]` évite une erreur à chaque ouverture de terminal si le dépôt est déplacé.
 - `export AISBX_MODULES_DEFAULT=…` : modules actifs par défaut, `all` ou une liste (`"claude vscode"`). Sans elle, chaque lancement affiche une alerte et active tous les modules (voir « Modules »).
 
@@ -110,18 +110,18 @@ Ajoutez-les à la fin de `~/.bashrc`, **une seule fois** :
 cat >> ~/.bashrc << 'EOF'
 
 # --- Sandbox IA ---
-export SANDBOX_HOME="$HOME/Work/Sandbox"
+export AISBX_HOME="$HOME/Work/Sandbox"
 export AISBX_MODULES_DEFAULT=all   # ou une liste : "claude vscode"
-[ -f "$SANDBOX_HOME/bash_fun.sh" ] && source "$SANDBOX_HOME/bash_fun.sh"
+[ -f "$AISBX_HOME/bash_fun.sh" ] && source "$AISBX_HOME/bash_fun.sh"
 EOF
 ```
 
 Rechargez ensuite le shell (`source ~/.bashrc`, ou ouvrez un nouveau terminal WSL2), puis vérifiez :
 
 ```bash
-echo "$SANDBOX_HOME"              # chemin du dépôt Sandbox
+echo "$AISBX_HOME"              # chemin du dépôt Sandbox
 type aisbx-doctor                   # « aisbx-doctor is a function »
-grep -n SANDBOX_HOME ~/.bashrc    # le bloc ne doit apparaître qu'une fois
+grep -n AISBX_HOME ~/.bashrc    # le bloc ne doit apparaître qu'une fois
 ```
 
 Sous zsh, faites la même chose dans `~/.zshrc`.
@@ -182,7 +182,7 @@ Chaque conteneur a sa propre invite, `[aisbx:<projet>:<session>:<utilisateur>]`,
 flowchart TD
     A["aisbx-claude, aisbx-shell, aisbx-code…"] --> A2{"Modules actifs ?<br/>AISBX_MODULES, projet,<br/>AISBX_MODULES_DEFAULT"}
     A2 -- "module de la commande inactif" --> X
-    A2 -- oui --> B["Contrôles de l'hôte<br/>SANDBOX_HOME, fichiers à monter, image à jour"]
+    A2 -- oui --> B["Contrôles de l'hôte<br/>AISBX_HOME, fichiers à monter, image à jour"]
     B --> C["Configuration Compose<br/>base + modules actifs + sandbox.yml<br/>(+ open si AISBX_NET=open)"]
     C --> D["Image du projet<br/>packages ou Dockerfile"]
     D --> E{"Configuration résolue sûre ?<br/>durcissement, montages, réseau"}
@@ -283,7 +283,7 @@ _aisbx_mod_montool_doctor()  { _aisbx_doctor_bin montool; }
 
 ## Configuration par projet
 
-Elle est stockée dans `$SANDBOX_HOME/projects/<dossier>-<hash>/`, hors du projet, pour que l'agent ne puisse pas la modifier. `aisbx-doctor` affiche le chemin.
+Elle est stockée dans `$AISBX_HOME/projects/<dossier>-<hash>/`, hors du projet, pour que l'agent ne puisse pas la modifier. `aisbx-doctor` affiche le chemin.
 
 | Fichier | Rôle |
 | :--- | :--- |
@@ -310,7 +310,7 @@ npm: @mermaid-js/mermaid-cli
 
 ### Connexions refusées : `proxy-filter/`
 
-À chaque fin de session (avant l'arrêt du proxy, qui efface son journal), le wrapper relève les refus du proxy dans `$SANDBOX_HOME/projects/<id>/proxy-filter/`, sans doublon même avec plusieurs sessions en parallèle :
+À chaque fin de session (avant l'arrêt du proxy, qui efface son journal), le wrapper relève les refus du proxy dans `$AISBX_HOME/projects/<id>/proxy-filter/`, sans doublon même avec plusieurs sessions en parallèle :
 
 | Fichier | Contenu |
 | :--- | :--- |
@@ -451,7 +451,7 @@ La première ligne fait utiliser le Docker de WSL ; les autres empêchent VS Cod
 ## Accès SSH et Git
 
 - `~/.gitconfig` et `~/.ssh/config` sont en lecture seule. Les clés publiques (`*.pub`) sont montées pour `IdentitiesOnly`, les clés privées **jamais**.
-- `known_hosts` est propre à la sandbox (`$SANDBOX_HOME/state/known_hosts`, copié de celui de l'hôte au premier lancement) : la sandbox ne peut pas modifier celui de l'hôte.
+- `known_hosts` est propre à la sandbox (`$AISBX_HOME/state/known_hosts`, copié de celui de l'hôte au premier lancement) : la sandbox ne peut pas modifier celui de l'hôte.
 - Pour pousser en SSH :
 
   ```bash

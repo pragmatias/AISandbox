@@ -1,8 +1,8 @@
 # shellcheck shell=bash
 # =============================================================================
 # Commandes aisbx-* de la sandbox IA. À sourcer depuis ~/.bashrc :
-#   export SANDBOX_HOME="$HOME/Work/Sandbox"
-#   [ -f "$SANDBOX_HOME/bash_fun.sh" ] && source "$SANDBOX_HOME/bash_fun.sh"
+#   export AISBX_HOME="$HOME/Work/Sandbox"
+#   [ -f "$AISBX_HOME/bash_fun.sh" ] && source "$AISBX_HOME/bash_fun.sh"
 #   (détails : README, Installation § 2)
 #
 # Les outils (claude, opencode, portctl, vscode…) sont des modules : modules/<nom>/ (§ 3).
@@ -101,19 +101,19 @@ _aisbx_project_id() {
 }
 
 # Configuration du projet, hors du projet : l'agent ne peut pas la modifier.
-_aisbx_project_conf_dir() { echo "$SANDBOX_HOME/projects/$(_aisbx_project_id)"; }
+_aisbx_project_conf_dir() { echo "$AISBX_HOME/projects/$(_aisbx_project_id)"; }
 
 # _aisbx_check_env
-#   Garde-fous communs à toutes les commandes : SANDBOX_HOME valide, et projet
+#   Garde-fous communs à toutes les commandes : AISBX_HOME valide, et projet
 #   courant qui ne contient ni le dépôt de la sandbox ni $HOME.
 _aisbx_check_env() {
-  if [ -z "$SANDBOX_HOME" ] || [ ! -f "$SANDBOX_HOME/docker-compose.base.yml" ]; then
-    _aisbx_err "SANDBOX_HOME doit pointer vers le dépôt de la sandbox (docker-compose.base.yml introuvable)."
+  if [ -z "$AISBX_HOME" ] || [ ! -f "$AISBX_HOME/docker-compose.base.yml" ]; then
+    _aisbx_err "AISBX_HOME doit pointer vers le dépôt de la sandbox (docker-compose.base.yml introuvable)."
     return 1
   fi
   local root home
   root="$(realpath "$PWD")"
-  home="$(realpath "$SANDBOX_HOME")"
+  home="$(realpath "$AISBX_HOME")"
   # L'agent ne doit jamais pouvoir modifier la sandbox qui l'enferme.
   case "$home/" in
     "$root"/*)
@@ -302,7 +302,7 @@ _aisbx_modules_allow() {
     echo "# Généré à chaque lancement : domaines des modules actifs (${modules[*]:-aucun})"
     echo "aisbx-modules.invalid"   # squid refuse une liste vide
     for m in "${modules[@]}"; do
-      [ -f "$SANDBOX_HOME/modules/$m/allowlist.txt" ] && cat "$SANDBOX_HOME/modules/$m/allowlist.txt"
+      [ -f "$AISBX_HOME/modules/$m/allowlist.txt" ] && cat "$AISBX_HOME/modules/$m/allowlist.txt"
     done
   } > "$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$1" && return 0
   command rm -f -- "$tmp"
@@ -317,17 +317,17 @@ _aisbx_modules_allow() {
 #   place (un fichier devient un dossier), ou échoue sous un parent monté en ro.
 #   Lit : modules (hook prepare).
 _aisbx_prepare_host() {
-  mkdir -p "$SANDBOX_HOME/state" || return 1
+  mkdir -p "$AISBX_HOME/state" || return 1
   _aisbx_mod_call prepare || return 1
   [ -f "$HOME/.gitconfig" ] || touch "$HOME/.gitconfig"
   # known_hosts propre à la sandbox (rw) : l'agent ne peut pas altérer celui de l'hôte.
-  if [ ! -f "$SANDBOX_HOME/state/known_hosts" ]; then
+  if [ ! -f "$AISBX_HOME/state/known_hosts" ]; then
     if [ -f "$HOME/.ssh/known_hosts" ]; then
-      cp "$HOME/.ssh/known_hosts" "$SANDBOX_HOME/state/known_hosts"
+      cp "$HOME/.ssh/known_hosts" "$AISBX_HOME/state/known_hosts"
     else
-      touch "$SANDBOX_HOME/state/known_hosts"
+      touch "$AISBX_HOME/state/known_hosts"
     fi
-    chmod 600 "$SANDBOX_HOME/state/known_hosts"
+    chmod 600 "$AISBX_HOME/state/known_hosts"
   fi
 }
 
@@ -336,7 +336,7 @@ _aisbx_prepare_host() {
 # ai-sandbox:latest   image de base (aisbx-build), label aisbx.dockerfile = hash du Dockerfile
 # ai-sandbox:<id>     image du projet (_aisbx_project_image), label aisbx.project = clé de cache
 
-_aisbx_dockerfile_hash() { sha256sum "$SANDBOX_HOME/Dockerfile" | cut -c1-12; }
+_aisbx_dockerfile_hash() { sha256sum "$AISBX_HOME/Dockerfile" | cut -c1-12; }
 
 # _aisbx_check_image
 #   Retour : 0 = à jour, 1 = absente, 2 = obsolète (Dockerfile modifié depuis aisbx-build).
@@ -423,7 +423,7 @@ _aisbx_project_image() {
 #   docker compose avec les variables attendues par docker-compose.base.yml.
 #   Lit : proj, compose_args, image, allow_file, modules_allow.
 _aisbx_compose() {
-  SANDBOX_HOME="$SANDBOX_HOME" \
+  AISBX_HOME="$AISBX_HOME" \
   PROJECT_DIR="$PWD" \
   HOST_UID="$(id -u)" \
   HOST_GID="$(id -g)" \
@@ -447,10 +447,10 @@ _aisbx_check_config() {
   local cfg problems net=1
   [ "${AISBX_NET:-}" = open ] && net=0
   cfg="$(_aisbx_compose config --format json 2>&1)" || { _aisbx_err "docker compose config a échoué :"; echo "$cfg" >&2; return 1; }
-  # Une ligne par problème ; $aisbx et $aisbxr = SANDBOX_HOME tel que saisi et résolu.
+  # Une ligne par problème ; $aisbx et $aisbxr = AISBX_HOME tel que saisi et résolu.
   problems="$(jq -r --argjson net "$net" \
       --arg home "$(realpath "$HOME")" \
-      --arg aisbx "${SANDBOX_HOME%/}" --arg aisbxr "$(realpath "$SANDBOX_HOME")" '
+      --arg aisbx "${AISBX_HOME%/}" --arg aisbxr "$(realpath "$AISBX_HOME")" '
     .services.agent as $a
     # --- Durcissement ---
     | (if $a.privileged == true then "privileged: true" else empty end),
@@ -700,7 +700,7 @@ _aisbx_run() {
   _aisbx_check_env || return 1
   local tool="$1" id conf proj allow_file image modules=() modules_src modules_allow
   id="$(_aisbx_project_id)"
-  conf="$SANDBOX_HOME/projects/$id"
+  conf="$AISBX_HOME/projects/$id"
   proj="aisbx-$id"
 
   # 1. Modules actifs, hôte et image de base
@@ -710,21 +710,21 @@ _aisbx_run() {
   _aisbx_check_image; [ $? = 1 ] && return 1   # obsolète (2) : simple avertissement
 
   # 2. Fichiers Compose : base, modules actifs, sandbox.yml du projet, mode réseau ouvert
-  local m extra_args=() run_args=() compose_args=(-f "$SANDBOX_HOME/docker-compose.base.yml")
+  local m extra_args=() run_args=() compose_args=(-f "$AISBX_HOME/docker-compose.base.yml")
   for m in "${modules[@]}"; do
-    [ -f "$SANDBOX_HOME/modules/$m/compose.yml" ] && compose_args+=(-f "$SANDBOX_HOME/modules/$m/compose.yml")
+    [ -f "$AISBX_HOME/modules/$m/compose.yml" ] && compose_args+=(-f "$AISBX_HOME/modules/$m/compose.yml")
   done
   [ -f "$conf/sandbox.yml" ] && compose_args+=(-f "$conf/sandbox.yml")
   if [ -f "./.sandbox.yml" ]; then   # ancien emplacement, dans le projet
     _aisbx_warn "./.sandbox.yml est IGNORÉ (l'agent pouvait le modifier). Importez-le avec aisbx-init, puis supprimez-le."
   fi
   if [ "${AISBX_NET:-}" = open ]; then
-    compose_args+=(-f "$SANDBOX_HOME/docker-compose.open.yml")
+    compose_args+=(-f "$AISBX_HOME/docker-compose.open.yml")
     _aisbx_warn "AISBX_NET=open : accès Internet direct, SANS filtrage."
   fi
 
   # 3. Allowlists (projet, modules) et image du projet, puis contrôle de la configuration résolue
-  allow_file="$SANDBOX_HOME/proxy/empty.txt"
+  allow_file="$AISBX_HOME/proxy/empty.txt"
   [ -s "$conf/allow" ] && allow_file="$conf/allow"
   modules_allow="$conf/allow.modules"
   mkdir -p "$conf" && _aisbx_modules_allow "$modules_allow" || return 1
@@ -825,7 +825,7 @@ _aisbx_validate_dir() {
   case "$abs/" in
     "$project_root"/*) echo "  ! $abs est déjà monté via le répertoire du projet, ignoré." >&2; return 1 ;;
   esac
-  case "$(realpath "$SANDBOX_HOME")/" in
+  case "$(realpath "$AISBX_HOME")/" in
     "$abs"/*) echo "  ! $abs contient le dépôt de la sandbox : refusé." >&2; return 1 ;;
   esac
   case "$home/" in
@@ -864,13 +864,13 @@ aisbx-root() {
 
 # Construit l'image de base (arguments supplémentaires transmis à docker build, ex. --no-cache)
 aisbx-build() {
-  [ -n "$SANDBOX_HOME" ] || { _aisbx_err "SANDBOX_HOME non défini."; return 1; }
+  [ -n "$AISBX_HOME" ] || { _aisbx_err "AISBX_HOME non défini."; return 1; }
   docker build \
     --build-arg HOST_USER="$USER" \
     --build-arg HOST_UID="$(id -u)" \
     --build-arg HOST_GID="$(id -g)" \
     --label aisbx.dockerfile="$(_aisbx_dockerfile_hash)" \
-    -t ai-sandbox:latest "$@" "$SANDBOX_HOME"
+    -t ai-sandbox:latest "$@" "$AISBX_HOME"
 }
 
 # Autorise des domaines pour le projet courant (sans argument : affiche la liste)
@@ -1113,9 +1113,9 @@ aisbx-doctor() {
     # Les tests tournent dans la sandbox : cœur, puis chaque module actif, puis le bilan.
     mapfile -t smoke_args < <(_aisbx_mod_call smoke_args)
     AISBX_RUN_ARGS="-T ${smoke_args[*]}" _aisbx_run bash -s < <(
-      cat "$SANDBOX_HOME/tests/smoke.sh"
+      cat "$AISBX_HOME/tests/smoke.sh"
       for m in "${modules[@]}"; do
-        [ -f "$SANDBOX_HOME/modules/$m/smoke.sh" ] && cat "$SANDBOX_HOME/modules/$m/smoke.sh"
+        [ -f "$AISBX_HOME/modules/$m/smoke.sh" ] && cat "$AISBX_HOME/modules/$m/smoke.sh"
       done
       echo smoke_summary
     )
@@ -1132,8 +1132,8 @@ aisbx-doctor() {
 _aisbx_load_modules() {
   local dir name
   _AISBX_ALL_MODULES=()
-  [ -d "${SANDBOX_HOME:-}/modules" ] || return 0
-  for dir in "$SANDBOX_HOME"/modules/*/; do
+  [ -d "${AISBX_HOME:-}/modules" ] || return 0
+  for dir in "$AISBX_HOME"/modules/*/; do
     [ -f "$dir/module.sh" ] || continue
     name="$(basename "$dir")"
     if [[ ! "$name" =~ ^[a-z][a-z0-9_]*$ ]]; then

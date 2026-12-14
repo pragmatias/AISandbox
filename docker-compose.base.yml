@@ -1,5 +1,5 @@
 # Sandbox IA : service "agent" (outil lancé) + service "proxy" (seule sortie réseau).
-# Variables fournies par bash_fun.sh : SANDBOX_HOME, PROJECT_DIR, HOST_UID, HOST_GID,
+# Variables fournies par bash_fun.sh : AISBX_HOME, PROJECT_DIR, HOST_UID, HOST_GID,
 # AISBX_IMAGE, AISBX_ALLOW_FILE, AISBX_MODULES_ALLOW_FILE. Ce fichier ne contient que le cœur :
 # chaque outil (Claude Code, OpenCode, VS Code…) est un module, dont modules/<nom>/compose.yml
 # est fusionné ici quand il est actif. Les montages dépendant de l'hôte (binaires, SSH,
@@ -35,7 +35,7 @@ services:
 
       # --- Git / SSH (clés privées jamais montées ; ~/.ssh/config et *.pub : wrapper) ---
       - ${HOME}/.gitconfig:/home/dev/.gitconfig:ro
-      - ${SANDBOX_HOME}/state/known_hosts:/home/dev/.ssh/known_hosts
+      - ${AISBX_HOME}/state/known_hosts:/home/dev/.ssh/known_hosts
 
       # --- Caches persistants, isolés par projet (volumes préfixés par le projet compose) ---
       - aisbx-cache:/home/dev/.cache
@@ -55,8 +55,8 @@ services:
     image: ${AISBX_PROXY_IMAGE:-ubuntu/squid:latest}
     networks: [aisbx-internal, aisbx-egress]
     volumes:
-      - ${SANDBOX_HOME}/proxy/squid.conf:/etc/squid/squid.conf:ro
-      - ${SANDBOX_HOME}/proxy/allowlist.txt:/etc/squid/allowlist.txt:ro
+      - ${AISBX_HOME}/proxy/squid.conf:/etc/squid/squid.conf:ro
+      - ${AISBX_HOME}/proxy/allowlist.txt:/etc/squid/allowlist.txt:ro
       - ${AISBX_ALLOW_FILE:-/dev/null}:/etc/squid/allowlist.project.txt:ro
       # Domaines des modules actifs (projects/<id>/allow.modules, réécrit à chaque lancement)
       - ${AISBX_MODULES_ALLOW_FILE:-/dev/null}:/etc/squid/allowlist.modules.txt:ro
