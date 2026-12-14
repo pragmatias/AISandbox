@@ -1,0 +1,10 @@
+# Module vscode : fusionné avec docker-compose.base.yml quand le module est actif.
+services:
+  agent:
+    volumes:
+      # Serveur VS Code (aisbx-code) : extensions et données, propres au projet ;
+      # bin/ monté en ro par le module (_aisbx_mod_vscode_args)
+      - aisbx-vscode:/home/dev/.vscode-server
+
+volumes:
+  aisbx-vscode: {}

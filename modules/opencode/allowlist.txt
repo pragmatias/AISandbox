@@ -1,0 +1,4 @@
+# OpenCode + catalogue de modèles
+# Ajoutez ici les fournisseurs configurés dans OpenCode (openrouter.ai, api.openai.com…)
+.opencode.ai
+models.dev

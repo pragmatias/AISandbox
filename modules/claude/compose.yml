@@ -1,0 +1,15 @@
+# Module claude : fusionné avec docker-compose.base.yml quand le module est actif.
+# Les entrées de ~/.claude sont montées par le module (module.sh, _aisbx_mod_claude_args).
+services:
+  agent:
+    volumes:
+      - ${HOME}/.claude.json:/home/dev/.claude.json
+    tmpfs:
+      # ~/.claude : inscriptible mais éphémère (verrous, fichiers temporaires de Claude Code).
+      # Le module y monte chaque entrée du ~/.claude de l'hôte : ro par défaut, rw pour l'état
+      # de session, aucune pour les rouages des instances de l'hôte (listes _AISBX_CLAUDE_* de
+      # module.sh). Déclaré ici car `docker compose run` n'a pas d'option --tmpfs.
+      - /home/dev/.claude:uid=${HOST_UID:-1000},gid=${HOST_GID:-1000},mode=700
+    environment:
+      - DISABLE_AUTOUPDATER=1
+      - CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1

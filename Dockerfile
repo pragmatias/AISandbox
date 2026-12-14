@@ -1,5 +1,5 @@
 # Image de base épinglable pour une reconstruction reproductible :
-#   sbx-build --build-arg BASE_IMAGE=ubuntu:24.04@sha256:<digest>
+#   aisbx-build --build-arg BASE_IMAGE=ubuntu:24.04@sha256:<digest>
 ARG BASE_IMAGE=ubuntu:24.04
 ARG NODE_IMAGE=node:24-bookworm-slim
 ARG UV_IMAGE=ghcr.io/astral-sh/uv:latest
@@ -14,8 +14,8 @@ ENV SHELL=/bin/bash
 ENV LANG=C.UTF-8
 ENV TZ=Europe/Paris
 
-# Outils système et bibliothèques standard (pas de sudo : voir sbx-root).
-# Outils propres à un projet : projects/<id>/packages (sbx-edit packages).
+# Outils système et bibliothèques standard (pas de sudo : voir aisbx-root).
+# Outils propres à un projet : projects/<id>/packages (aisbx-edit packages).
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
@@ -34,6 +34,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     tzdata \
     openssh-client \
     netcat-openbsd \
+    rsync \
     && rm -rf /var/lib/apt/lists/* \
     && ln -s /usr/bin/fdfind /usr/local/bin/fd
 
@@ -47,7 +48,7 @@ COPY --from=uv /uv /uvx /usr/local/bin/
 # Git en SSH à travers le proxy de la sandbox (un ProxyCommand de ~/.ssh/config reste prioritaire).
 # yt-dlp (si installé via packages) utilise Node comme moteur JavaScript.
 RUN printf 'Host *\n  ProxyCommand nc -X connect -x proxy:3128 %%h %%p\n' \
-        > /etc/ssh/ssh_config.d/90-sbx-proxy.conf \
+        > /etc/ssh/ssh_config.d/90-aisbx-proxy.conf \
     && printf -- '--js-runtimes node\n' > /etc/yt-dlp.conf
 
 # Déclarés ici : un ARG invalide le cache de tous les RUN qui le suivent
@@ -61,12 +62,13 @@ RUN userdel -r ubuntu 2>/dev/null || true \
     && useradd -m -u "$HOST_UID" -g "$HOST_GID" -s /bin/bash dev \
     && if [ "$HOST_USER" != "dev" ]; then ln -sfn /home/dev "/home/$HOST_USER"; fi
 
-# Points de montage (créés ici pour appartenir à dev) + invite repérable
-RUN mkdir -p /home/dev/.claude /home/dev/.config/opencode /home/dev/.config/portctl \
-        /home/dev/.local/share/opencode /home/dev/.local/state/opencode \
-        /home/dev/.cache /home/dev/.npm /home/dev/.ssh \
+# Parents des points de montage (créés ici pour appartenir à dev : Docker crée les points de
+# montage des modules à l'intérieur) + invite repérable
+RUN mkdir -p /home/dev/.config /home/dev/.local/share /home/dev/.local/state \
+        /home/dev/.cache /home/dev/.npm /home/dev/.ssh /home/dev/.vscode-server \
     && chmod 700 /home/dev/.ssh \
-    && printf '%s\n' "PS1='\[\e[33m\][sbx]\[\e[0m\] \w \\$ '" >> /home/dev/.bashrc \
+    && printf '%s\n' "PS1='\[\e[33m\][\${AISBX_LABEL:-aisbx}:\\u]\[\e[0m\] \w \\$ '" \
+        | tee -a /home/dev/.bashrc /root/.bashrc > /dev/null \
     && chown -R dev:dev /home/dev
 
 USER dev

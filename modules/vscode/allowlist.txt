@@ -1,0 +1,9 @@
+# VS Code attaché à la sandbox (aisbx-code) : secours, pour installer une extension depuis la
+# sandbox ou télécharger le serveur (normalement repris de WSL, sans téléchargement)
+update.code.visualstudio.com
+vscode.download.prss.microsoft.com
+.vo.msecnd.net
+marketplace.visualstudio.com
+.gallery.vsassets.io
+.gallerycdn.vsassets.io
+main.vscode-cdn.net

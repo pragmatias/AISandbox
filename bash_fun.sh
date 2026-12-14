@@ -1,97 +1,99 @@
 # shellcheck shell=bash
 # =============================================================================
-# Commandes sbx-* de la sandbox IA. À sourcer depuis ~/.bashrc :
+# Commandes aisbx-* de la sandbox IA. À sourcer depuis ~/.bashrc :
 #   export SANDBOX_HOME="$HOME/Work/Sandbox"
-#   source "$SANDBOX_HOME/bash_fun.sh"
+#   [ -f "$SANDBOX_HOME/bash_fun.sh" ] && source "$SANDBOX_HOME/bash_fun.sh"
+#   (détails : README, Installation § 2)
 #
-# Variables d'environnement reconnues (par commande : SBX_SSH=1 sbx-claude) :
-#   SBX_SSH=1         relaie l'agent SSH de WSL2 dans la sandbox
-#   SBX_NET=open      accès Internet direct, sans proxy allowlist
-#   SBX_MASK="…"      motifs de fichiers masqués (défaut : .env .env.* *.pem *.key *.p12 *.pfx), "none" pour désactiver
-#   SBX_MEM, SBX_CPUS limites de ressources (défaut : 8g, 4)
-#   SBX_RUN_ARGS="…"  options ajoutées à `docker compose run` (usage interne : sbx-root, sbx-doctor --smoke)
+# Les outils (claude, opencode, portctl, vscode…) sont des modules : modules/<nom>/ (§ 3).
+#
+# Variables d'environnement reconnues (par commande : AISBX_SSH=1 aisbx-claude) :
+#   AISBX_MODULES_DEFAULT="…"  modules actifs par défaut : all, none ou une liste (à définir dans ~/.bashrc)
+#   AISBX_MODULES="…"   modules actifs pour cette commande (prioritaire sur le choix du projet, aisbx-modules)
+#   AISBX_SSH=1         relaie l'agent SSH de WSL2 dans la sandbox
+#   AISBX_NET=open      accès Internet direct, sans proxy allowlist
+#   AISBX_MASK="…"      motifs de fichiers masqués (défaut : .env .env.* *.pem *.key *.p12 *.pfx), "none" pour désactiver
+#   AISBX_MEM, AISBX_CPUS limites de ressources (défaut : 8g, 4)
+#   AISBX_RUN_ARGS="…"  options ajoutées à `docker compose run` (usage interne : aisbx-root, aisbx-code, aisbx-doctor --smoke)
+#   AISBX_VSCODE=1      monte le serveur et les extensions VS Code de WSL (usage interne : aisbx-code, module vscode)
+#   AISBX_VSCODE_PROFILE="…"  profil VS Code avec lequel aisbx-code ouvre sa fenêtre (celui de vos fenêtres WSL)
+#   AISBX_SESSION="…"   type de session affiché dans l'invite (usage interne : aisbx-code, aisbx-root)
 #
 # Sommaire
-#    1. Configuration                 listes de ~/.claude, fichiers surveillés
+#    1. Configuration                 fichiers surveillés
 #    2. Utilitaires                   messages, identité du projet, garde-fous
-#    3. Hôte                          sources des montages
-#    4. Images                        image de base, image propre au projet
-#    5. Session : Compose et contrôle
-#    6. Session : montages dynamiques
-#    7. Session : audit               fichiers exécutés ou lus par l'hôte
-#    8. Session : proxy et refus
-#    9. Lanceur                       _sbx_run
-#   10. Configuration du projet       sandbox.yml (sbx-edit, sbx-init)
-#   11. Commandes publiques           sbx-*
+#    3. Modules                       choix des modules actifs, appel de leurs hooks
+#    4. Hôte                          sources des montages
+#    5. Images                        image de base, image propre au projet
+#    6. Session : Compose et contrôle
+#    7. Session : montages dynamiques
+#    8. Session : audit               fichiers exécutés ou lus par l'hôte
+#    9. Session : proxy et refus
+#   10. Lanceur                       _aisbx_run
+#   11. Configuration du projet       sandbox.yml, choix des modules (aisbx-edit, aisbx-init)
+#   12. Commandes publiques           aisbx-* (celles des outils : modules/<nom>/module.sh)
+#   13. Chargement des modules
 #
 # Conventions
-#   - sbx-*         commandes publiques ; _sbx_* et _SBX_* internes.
+#   - aisbx-*         commandes publiques ; _aisbx_* et _AISBX_* internes.
+#   - Modules         hooks _aisbx_mod_<module>_<hook>, variables _AISBX_<MODULE>_*.
 #   - Retour        0 = succès, 1 = erreur (message déjà affiché), sauf mention « Retour : ».
-#   - Messages      sur stderr via _sbx_err / _sbx_warn ; stdout est réservé aux résultats.
+#   - Messages      sur stderr via _aisbx_err / _aisbx_warn ; stdout est réservé aux résultats.
 #   - Répertoire    toutes les fonctions travaillent sur le projet courant ($PWD).
-#   - Variables de session : déclarées en local par _sbx_run et visibles des fonctions
+#   - Variables de session : déclarées en local par _aisbx_run et visibles des fonctions
 #     qu'il appelle (portée dynamique de bash). Chaque fonction concernée l'indique
 #     par « Lit : » / « Écrit : ».
-#       id conf proj        identifiant du projet, dossier de sa config, projet Compose (_sbx_run)
-#       image allow_file    image de l'agent, allowlist du proxy        (_sbx_run, _sbx_project_image)
-#       compose_args        fichiers -f de docker compose               (_sbx_run)
-#       extra_args          -v / -e ajoutés à `compose run`             (_sbx_*_args)
+#       id conf proj        identifiant du projet, dossier de sa config, projet Compose (_aisbx_run)
+#       modules modules_src modules actifs, source du choix              (_aisbx_modules)
+#       image allow_file    image de l'agent, allowlist du proxy        (_aisbx_run, _aisbx_project_image)
+#       modules_allow       allowlist des modules actifs, pour le proxy (_aisbx_run)
+#       compose_args        fichiers -f de docker compose               (_aisbx_run)
+#       extra_args          -v / -e ajoutés à `compose run`             (_aisbx_*_args)
 # =============================================================================
 
 
 # === 1. Configuration =========================================================
 
-# Entrées de ~/.claude. Dans le conteneur, ~/.claude est un tmpfs (inscriptible, éphémère :
-# verrous et fichiers temporaires de Claude Code) où _sbx_home_args monte chaque entrée de
-# l'hôte : en rw si elle figure ci-dessous, jamais si elle est masquée, en ro sinon.
-# Une entrée apparue avec une mise à jour de Claude Code est donc en ro par défaut.
-_SBX_CLAUDE_RW_DIRS=(projects file-history backups plans session-env paste-cache debug child-logs cache transcripts)
-_SBX_CLAUDE_RW_FILES=(history.jsonl .last-cleanup .credentials.json)   # montés en rw s'ils existent
-# Rouages des instances Claude de l'hôte (sockets, registre de sessions, jetons IDE) :
-# jamais montés ; la sandbox en a ses propres versions, vides, dans le tmpfs.
-_SBX_CLAUDE_MASKED=(daemon bridge-spawn sessions ide ssh seed-admin .cc-writes shell-snapshots)
-_SBX_PORTCTL_RO=(local-tools config.json)                              # recouverts en ro s'ils existent
+# Fichiers du projet exécutés ou lus par l'hôte : empreinte avant/après chaque session.
+# Chaque module y ajoute ceux de son outil (ex. .mcp.json : modules/claude/module.sh).
+_AISBX_WATCHED=(.git/config .envrc .gitattributes)
 
-# Fichiers du projet exécutés ou lus par l'hôte : empreinte avant/après chaque session
-_SBX_WATCHED=(.git/config .mcp.json .claude/settings.json .claude/settings.local.json
-              .vscode/tasks.json .vscode/settings.json .envrc .gitattributes)
-
-# Repère de sandbox.yml après lequel sbx-init ajoute ses montages.
+# Repère de sandbox.yml après lequel aisbx-init ajoute ses montages.
 # Ne pas modifier la valeur : elle figure déjà dans les sandbox.yml existants.
-_SBX_INIT_MARKER="# --- sandbox-init: répertoires supplémentaires ---"
+_AISBX_INIT_MARKER="# --- sandbox-init: répertoires supplémentaires ---"
 
 
 # === 2. Utilitaires ===========================================================
 
-_sbx_err()  { echo "[sbx] Erreur : $*" >&2; }
-_sbx_warn() { echo "[sbx] $*" >&2; }
+_aisbx_err()  { echo "[aisbx] Erreur : $*" >&2; }
+_aisbx_warn() { echo "[aisbx] $*" >&2; }
 
-# _sbx_in <valeur> <élément…> : réussit si <valeur> est l'un des éléments.
-_sbx_in() {
+# _aisbx_in <valeur> <élément…> : réussit si <valeur> est l'un des éléments.
+_aisbx_in() {
   local x="$1" e
   shift
   for e; do [ "$e" = "$x" ] && return 0; done
   return 1
 }
 
-# _sbx_tool_bin <outil>
+# _aisbx_tool_bin <outil>
 #   Sortie : chemin réel du binaire de l'hôte (liens résolus), rien s'il est absent.
-_sbx_tool_bin() {
+_aisbx_tool_bin() {
   local bin
   bin="$(readlink -f "$(command -v "$1" 2>/dev/null)" 2>/dev/null)"
   [ -n "$bin" ] && [ -f "$bin" ] && echo "$bin"
 }
 
-# _sbx_image_label <image> <label>
+# _aisbx_image_label <image> <label>
 #   Sortie : valeur du label (vide s'il n'est pas posé).  Retour : 1 si l'image est absente.
-_sbx_image_label() {
+_aisbx_image_label() {
   docker image inspect -f "{{ index .Config.Labels \"$2\" }}" "$1" 2>/dev/null
 }
 
-# _sbx_project_id
+# _aisbx_project_id
 #   Sortie : <nom du dossier>-<sha6 du chemin>, ex. 02-tech-4fe95c.
 #   Le hash distingue deux projets de même nom ; le nom rend projects/ lisible.
-_sbx_project_id() {
+_aisbx_project_id() {
   local root base
   root="$(realpath "$PWD")"
   base="$(basename "$root" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')"
@@ -99,14 +101,14 @@ _sbx_project_id() {
 }
 
 # Configuration du projet, hors du projet : l'agent ne peut pas la modifier.
-_sbx_project_conf_dir() { echo "$SANDBOX_HOME/projects/$(_sbx_project_id)"; }
+_aisbx_project_conf_dir() { echo "$SANDBOX_HOME/projects/$(_aisbx_project_id)"; }
 
-# _sbx_check_env
+# _aisbx_check_env
 #   Garde-fous communs à toutes les commandes : SANDBOX_HOME valide, et projet
 #   courant qui ne contient ni le dépôt de la sandbox ni $HOME.
-_sbx_check_env() {
+_aisbx_check_env() {
   if [ -z "$SANDBOX_HOME" ] || [ ! -f "$SANDBOX_HOME/docker-compose.base.yml" ]; then
-    _sbx_err "SANDBOX_HOME doit pointer vers le dépôt de la sandbox (docker-compose.base.yml introuvable)."
+    _aisbx_err "SANDBOX_HOME doit pointer vers le dépôt de la sandbox (docker-compose.base.yml introuvable)."
     return 1
   fi
   local root home
@@ -115,35 +117,208 @@ _sbx_check_env() {
   # L'agent ne doit jamais pouvoir modifier la sandbox qui l'enferme.
   case "$home/" in
     "$root"/*)
-      _sbx_err "le dépôt de la sandbox ($home) est dans le projet courant : l'agent pourrait le modifier. Lancez la sandbox depuis un autre dossier."
+      _aisbx_err "le dépôt de la sandbox ($home) est dans le projet courant : l'agent pourrait le modifier. Lancez la sandbox depuis un autre dossier."
       return 1 ;;
   esac
   # Un projet qui contient $HOME exposerait ~/.claude, ~/.ssh… en écriture.
   case "$(realpath "$HOME")/" in
     "$root"/*)
-      _sbx_err "le projet courant ($root) contient votre dossier personnel : lancez la sandbox depuis le dossier d'un projet."
+      _aisbx_err "le projet courant ($root) contient votre dossier personnel : lancez la sandbox depuis le dossier d'un projet."
       return 1 ;;
   esac
 }
 
 
-# === 3. Hôte ==================================================================
+# === 3. Modules ===============================================================
+# Un module par outil, dans modules/<nom>/ (README, « Modules ») :
+#   module.sh      commandes publiques de l'outil et hooks _aisbx_mod_<nom>_<hook>, tous optionnels :
+#                    prepare        crée les sources montées manquantes sur l'hôte
+#                    args <outil>   ajoute à extra_args (binaire, montages dynamiques) ;
+#                                   échec si <outil> (l'outil lancé) est le sien et absent
+#                    fingerprint    lignes d'empreinte de l'audit, en plus de _AISBX_WATCHED
+#                    doctor         lignes ✓/✗/- de aisbx-doctor ; retour 1 = échec
+#                    smoke_args     options -e de docker compose run pour ses tests, une par ligne
+#   compose.yml    fragment fusionné avec docker-compose.base.yml (montages, env, tmpfs, volumes)
+#   allowlist.txt  domaines ajoutés à l'allowlist du proxy
+#   smoke.sh       tests ajoutés à tests/smoke.sh par aisbx-doctor --smoke
+# Toutes les commandes publiques existent ; seuls les modules actifs d'une session sont
+# montés, et la commande d'un module inactif est refusée. Modules actifs, par priorité :
+# AISBX_MODULES, projects/<id>/modules (aisbx-modules), AISBX_MODULES_DEFAULT.
+# Dans chacun : une liste de modules, ou all (tous), ou none (aucun).
+# Dépendances : module.sh déclare _AISBX_MODULE_REQUIRES[<nom>]="<module>…" ; un module
+# actif entraîne ceux qu'il requiert.
 
-# _sbx_prepare_host
-#   Crée chaque source montée qui manque. Sinon, Docker crée un dossier root à sa
-#   place (un fichier devient un dossier), ou échoue sous un parent monté en ro.
-_sbx_prepare_host() {
-  local d
-  mkdir -p "$HOME/.claude" "$HOME/.config/opencode" "$HOME/.local/share/opencode" \
-           "$HOME/.local/state/opencode" "$HOME/.config/portctl" "$SANDBOX_HOME/state" || return 1
-  for d in "${_SBX_CLAUDE_RW_DIRS[@]}"; do
-    [ -d "$HOME/.claude/$d" ] || mkdir -m 700 "$HOME/.claude/$d" || return 1
+_AISBX_ALL_MODULES=()                # modules présents dans modules/, remplie au chargement (§ 13)
+declare -gA _AISBX_MODULE_REQUIRES=()   # module -> modules requis (déclarés par module.sh)
+
+# _aisbx_modules_parse <source> <mots…>
+#   Écrit : modules (liste validée, dépendances incluses, dans l'ordre de _AISBX_ALL_MODULES).
+_aisbx_modules_parse() {
+  local src="$1" w m dep i=0 bad=0 want=()
+  shift
+  for w; do
+    case "$w" in
+      all)  want+=("${_AISBX_ALL_MODULES[@]}") ;;
+      none) ;;
+      *)
+        if _aisbx_in "$w" "${_AISBX_ALL_MODULES[@]}"; then
+          want+=("$w")
+        else
+          _aisbx_err "module inconnu ($src) : $w. Modules : ${_AISBX_ALL_MODULES[*]}, all, none."
+          bad=1
+        fi ;;
+    esac
   done
-  if [ -d "$HOME/.claude.json" ]; then
-    _sbx_err "~/.claude.json est un dossier (créé par Docker). Supprimez-le (rmdir ~/.claude.json) puis relancez."
+  [ "$bad" = 0 ] || return 1
+  # Dépendances, transitives : want grandit pendant le parcours
+  while [ "$i" -lt "${#want[@]}" ]; do
+    w="${want[$i]}"
+    i=$((i + 1))
+    for dep in ${_AISBX_MODULE_REQUIRES[$w]:-}; do
+      _aisbx_in "$dep" "${want[@]}" && continue
+      if ! _aisbx_in "$dep" "${_AISBX_ALL_MODULES[@]}"; then
+        _aisbx_err "module $w : requiert le module $dep, absent de modules/."
+        return 1
+      fi
+      want+=("$dep")
+    done
+  done
+  modules=()
+  for m in "${_AISBX_ALL_MODULES[@]}"; do
+    _aisbx_in "$m" "${want[@]}" && modules+=("$m")
+  done
+  return 0
+}
+
+# _aisbx_modules_requires : dépendances des modules actifs, « a requiert b », une par ligne.
+#   Lit : modules.
+_aisbx_modules_requires() {
+  local m
+  for m in "${modules[@]}"; do
+    [ -n "${_AISBX_MODULE_REQUIRES[$m]:-}" ] && echo "$m requiert ${_AISBX_MODULE_REQUIRES[$m]}"
+  done
+  return 0
+}
+
+_aisbx_modules_default_alert() {
+  _aisbx_warn "⚠️  AISBX_MODULES_DEFAULT non définie : tous les modules sont actifs. Ajoutez à ~/.bashrc :"
+  echo "   export AISBX_MODULES_DEFAULT=all   # ou une liste : ${_AISBX_ALL_MODULES[*]}" >&2
+}
+
+# _aisbx_modules [--quiet]
+#   Modules actifs pour une session du projet courant. Sans AISBX_MODULES_DEFAULT :
+#   alerte (sauf --quiet) et, faute d'autre choix, tous les modules.
+#   Écrit : modules, modules_src.
+_aisbx_modules() {
+  local file words=()
+  file="$(_aisbx_project_conf_dir)/modules"
+  if [ -n "${AISBX_MODULES:-}" ]; then
+    modules_src="AISBX_MODULES"
+    read -r -a words <<< "$AISBX_MODULES"
+  elif [ -f "$file" ]; then
+    modules_src="projet, $file"
+    read -r -d '' -a words < <(sed 's/#.*//' "$file") || true
+  elif [ -n "${AISBX_MODULES_DEFAULT:-}" ]; then
+    modules_src="AISBX_MODULES_DEFAULT"
+    read -r -a words <<< "$AISBX_MODULES_DEFAULT"
+  else
+    modules_src="tous, faute de AISBX_MODULES_DEFAULT"
+    words=(all)
+  fi
+  [ -z "${AISBX_MODULES_DEFAULT:-}" ] && [ "${1:-}" != --quiet ] && _aisbx_modules_default_alert
+  _aisbx_modules_parse "$modules_src" "${words[@]}"
+}
+
+# _aisbx_module_check <module>
+#   Refuse la commande d'un module inactif : un projet restreint ne doit pas recevoir
+#   par mégarde les identifiants d'un autre outil.  Lit : modules, modules_src.
+_aisbx_module_check() {
+  _aisbx_in "$1" "${modules[@]}" && return 0
+  local list="${modules[*]:+${modules[*]} }$1"
+  _aisbx_err "module $1 non actif pour ce projet (${modules[*]:-aucun module} ; source : $modules_src)."
+  echo "   Pour ce projet : aisbx-modules $list" >&2
+  echo "   Pour cette commande seulement : AISBX_MODULES=\"$list\" <commande>" >&2
+  return 1
+}
+
+# _aisbx_need_module <module> : _aisbx_module_check, hors d'une session (ex. aisbx-code).
+_aisbx_need_module() {
+  local modules=() modules_src
+  _aisbx_modules --quiet || return 1
+  _aisbx_module_check "$1"
+}
+
+# _aisbx_mod_run <module> <outil> [arguments…]
+#   _aisbx_run, refusé si <module> n'est pas actif (commandes publiques des modules).
+_aisbx_mod_run() {
+  local _aisbx_need="$1"
+  shift
+  _aisbx_run "$@"
+}
+
+# _aisbx_mod_call <hook> [arguments…]
+#   Appelle le hook de chaque module de la liste modules qui le définit.
+#   Retour : 1 si l'un d'eux a échoué (tous sont appelés).  Lit : modules.
+_aisbx_mod_call() {
+  local hook="$1" m rc=0
+  shift
+  for m in "${modules[@]}"; do
+    declare -F "_aisbx_mod_${m}_$hook" >/dev/null || continue
+    "_aisbx_mod_${m}_$hook" "$@" || rc=1
+  done
+  return $rc
+}
+
+# _aisbx_bin_arg <outil> <outil lancé>  (pour les hooks args)
+#   Binaire natif de l'hôte, en ro : un seul exemplaire, mis à jour hors de l'image.
+#   Un outil absent n'est une erreur que s'il est celui qu'on lance.  Écrit : extra_args.
+_aisbx_bin_arg() {
+  local bin
+  if bin="$(_aisbx_tool_bin "$1")"; then
+    extra_args+=(-v "$bin:/usr/local/bin/$1:ro")
+  elif [ "$2" = "$1" ]; then
+    _aisbx_err "binaire natif '$1' introuvable dans le PATH WSL2."
     return 1
   fi
-  [ -f "$HOME/.claude.json" ] || echo '{}' > "$HOME/.claude.json"
+  return 0
+}
+
+# _aisbx_doctor_bin <outil>  (pour les hooks doctor) : présence du binaire sur l'hôte.
+_aisbx_doctor_bin() {
+  local bin
+  if bin="$(_aisbx_tool_bin "$1")"; then
+    echo "✓ $1 : $bin"
+  else
+    echo "- $1 absent de l'hôte (sa commande aisbx-* sera indisponible)"
+  fi
+}
+
+# _aisbx_modules_allow <fichier>
+#   Écrit l'allowlist des modules actifs, montée sur le proxy.  Lit : modules.
+_aisbx_modules_allow() {
+  local m tmp
+  tmp="$(mktemp "$1.XXXXXX")" || return 1
+  {
+    echo "# Généré à chaque lancement : domaines des modules actifs (${modules[*]:-aucun})"
+    echo "aisbx-modules.invalid"   # squid refuse une liste vide
+    for m in "${modules[@]}"; do
+      [ -f "$SANDBOX_HOME/modules/$m/allowlist.txt" ] && cat "$SANDBOX_HOME/modules/$m/allowlist.txt"
+    done
+  } > "$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$1" && return 0
+  command rm -f -- "$tmp"
+  return 1
+}
+
+
+# === 4. Hôte ==================================================================
+
+# _aisbx_prepare_host
+#   Crée chaque source montée qui manque. Sinon, Docker crée un dossier root à sa
+#   place (un fichier devient un dossier), ou échoue sous un parent monté en ro.
+#   Lit : modules (hook prepare).
+_aisbx_prepare_host() {
+  mkdir -p "$SANDBOX_HOME/state" || return 1
+  _aisbx_mod_call prepare || return 1
   [ -f "$HOME/.gitconfig" ] || touch "$HOME/.gitconfig"
   # known_hosts propre à la sandbox (rw) : l'agent ne peut pas altérer celui de l'hôte.
   if [ ! -f "$SANDBOX_HOME/state/known_hosts" ]; then
@@ -157,26 +332,26 @@ _sbx_prepare_host() {
 }
 
 
-# === 4. Images ================================================================
-# ai-sandbox:latest   image de base (sbx-build), label sbx.dockerfile = hash du Dockerfile
-# ai-sandbox:<id>     image du projet (_sbx_project_image), label sbx.project = clé de cache
+# === 5. Images ================================================================
+# ai-sandbox:latest   image de base (aisbx-build), label aisbx.dockerfile = hash du Dockerfile
+# ai-sandbox:<id>     image du projet (_aisbx_project_image), label aisbx.project = clé de cache
 
-_sbx_dockerfile_hash() { sha256sum "$SANDBOX_HOME/Dockerfile" | cut -c1-12; }
+_aisbx_dockerfile_hash() { sha256sum "$SANDBOX_HOME/Dockerfile" | cut -c1-12; }
 
-# _sbx_check_image
-#   Retour : 0 = à jour, 1 = absente, 2 = obsolète (Dockerfile modifié depuis sbx-build).
-_sbx_check_image() {
+# _aisbx_check_image
+#   Retour : 0 = à jour, 1 = absente, 2 = obsolète (Dockerfile modifié depuis aisbx-build).
+_aisbx_check_image() {
   local label
-  if ! label="$(_sbx_image_label ai-sandbox:latest sbx.dockerfile)"; then
-    _sbx_err "image ai-sandbox:latest absente. Lancez sbx-build."
+  if ! label="$(_aisbx_image_label ai-sandbox:latest aisbx.dockerfile)"; then
+    _aisbx_err "image ai-sandbox:latest absente. Lancez aisbx-build."
     return 1
   fi
-  [ "$label" = "$(_sbx_dockerfile_hash)" ] && return 0
-  _sbx_warn "Image obsolète (Dockerfile modifié depuis la construction) : lancez sbx-build."
+  [ "$label" = "$(_aisbx_dockerfile_hash)" ] && return 0
+  _aisbx_warn "Image obsolète (Dockerfile modifié depuis la construction) : lancez aisbx-build."
   return 2
 }
 
-# _sbx_packages_dockerfile <fichier packages>
+# _aisbx_packages_dockerfile <fichier packages>
 #   Sortie : Dockerfile qui ajoute les paquets déclarés à ai-sandbox:latest.
 #   Format du fichier (# = commentaire, plusieurs paquets par ligne) :
 #     apt: ffmpeg poppler-utils
@@ -184,7 +359,7 @@ _sbx_check_image() {
 #     npm: @mermaid-js/mermaid-cli
 #   Chaque nom est validé par liste blanche de caractères : rien ne peut s'injecter
 #   dans les commandes RUN générées. Toute ligne invalide est une erreur.
-_sbx_packages_dockerfile() {
+_aisbx_packages_dockerfile() {
   local line kind items p apt=() uv=() npm=() n=0 bad=0
   # Regex en variables : en ERE, « ] » doit être le premier caractère de la classe.
   local re_apt='^[a-z0-9][a-z0-9+.-]*$' re_uv='^[][A-Za-z0-9._,=<>~!-]+$' re_npm='^[@A-Za-z0-9._/=<>~^-]+$'
@@ -193,7 +368,7 @@ _sbx_packages_dockerfile() {
     line="${line%%#*}"
     [[ "$line" =~ ^[[:space:]]*$ ]] && continue
     if [[ ! "$line" =~ ^[[:space:]]*(apt|uv|npm)[[:space:]]*:(.*)$ ]]; then
-      _sbx_err "$1:$n : ligne attendue « apt: … », « uv: … » ou « npm: … »"; bad=1; continue
+      _aisbx_err "$1:$n : ligne attendue « apt: … », « uv: … » ou « npm: … »"; bad=1; continue
     fi
     kind="${BASH_REMATCH[1]}"
     read -r -a items <<< "${BASH_REMATCH[2]}"   # découpage sans expansion glob (yt-dlp[default])
@@ -203,7 +378,7 @@ _sbx_packages_dockerfile() {
         uv)  [[ "$p" =~ $re_uv ]]  && { uv+=("$p");  continue; } ;;
         npm) [[ "$p" =~ $re_npm ]] && { npm+=("$p"); continue; } ;;
       esac
-      _sbx_err "$1:$n : paquet $kind invalide : $p"; bad=1
+      _aisbx_err "$1:$n : paquet $kind invalide : $p"; bad=1
     done
   done < "$1"
   [ "$bad" = 0 ] || return 1
@@ -219,62 +394,63 @@ _sbx_packages_dockerfile() {
   echo "USER dev"
 }
 
-# _sbx_project_image <conf> <id>
+# _aisbx_project_image <conf> <id>
 #   Construit ai-sandbox:<id> depuis <conf>/Dockerfile (prioritaire) ou <conf>/packages.
 #   Clé de cache = Dockerfile effectif + Id de l'image de base : la construction n'a lieu
 #   que si l'un des deux a changé.
 #   Écrit : image (inchangée s'il n'y a ni Dockerfile ni packages).
-_sbx_project_image() {
+_aisbx_project_image() {
   local conf="$1" id="$2" df key
   if [ -f "$conf/Dockerfile" ]; then
     df="$(cat "$conf/Dockerfile")" || return 1
   elif [ -f "$conf/packages" ]; then
-    df="$(_sbx_packages_dockerfile "$conf/packages")" || return 1
+    df="$(_aisbx_packages_dockerfile "$conf/packages")" || return 1
   else
     return 0
   fi
   key="$( { printf '%s\n' "$df"; docker image inspect -f '{{.Id}}' ai-sandbox:latest; } | sha256sum | cut -c1-12)"
-  if [ "$(_sbx_image_label "ai-sandbox:$id" sbx.project)" != "$key" ]; then
-    _sbx_warn "Construction de l'image du projet (ai-sandbox:$id)…"
-    docker build -q --label sbx.project="$key" -t "ai-sandbox:$id" - <<< "$df" >/dev/null || return 1
+  if [ "$(_aisbx_image_label "ai-sandbox:$id" aisbx.project)" != "$key" ]; then
+    _aisbx_warn "Construction de l'image du projet (ai-sandbox:$id)…"
+    docker build -q --label aisbx.project="$key" -t "ai-sandbox:$id" - <<< "$df" >/dev/null || return 1
   fi
   image="ai-sandbox:$id"
 }
 
 
-# === 5. Session : Compose et contrôle =========================================
+# === 6. Session : Compose et contrôle =========================================
 
-# _sbx_compose <arguments de docker compose…>
+# _aisbx_compose <arguments de docker compose…>
 #   docker compose avec les variables attendues par docker-compose.base.yml.
-#   Lit : proj, compose_args, image, allow_file.
-_sbx_compose() {
+#   Lit : proj, compose_args, image, allow_file, modules_allow.
+_aisbx_compose() {
   SANDBOX_HOME="$SANDBOX_HOME" \
   PROJECT_DIR="$PWD" \
   HOST_UID="$(id -u)" \
   HOST_GID="$(id -g)" \
-  SBX_IMAGE="$image" \
-  SBX_ALLOW_FILE="$allow_file" \
+  AISBX_IMAGE="$image" \
+  AISBX_ALLOW_FILE="$allow_file" \
+  AISBX_MODULES_ALLOW_FILE="$modules_allow" \
     docker compose -p "$proj" "${compose_args[@]}" "$@"
 }
 
-# _sbx_check_config
+# _aisbx_check_config
 #   Contrôle la configuration résolue par Compose (base + sandbox.yml du projet),
 #   avant le lancement. Refuse le lancement si :
 #     - durcissement (toujours) : privilèges, capabilities, espaces de noms de l'hôte,
 #       montage du socket Docker, de $HOME ou du dépôt de la sandbox ;
-#     - réseau (sauf SBX_NET=open) : l'agent pourrait sortir autrement que par le proxy.
+#     - réseau (sauf AISBX_NET=open) : l'agent pourrait sortir autrement que par le proxy.
 #   Les montages ajoutés par le wrapper (extra_args) ne font pas partie de cette
 #   configuration : ils sont construits ici, à partir de sources sûres.
-#   Lit : conf (+ celles de _sbx_compose).
-_sbx_check_config() {
-  command -v jq >/dev/null 2>&1 || { _sbx_err "jq est requis sur l'hôte (sudo apt install jq)."; return 1; }
+#   Lit : conf (+ celles de _aisbx_compose).
+_aisbx_check_config() {
+  command -v jq >/dev/null 2>&1 || { _aisbx_err "jq est requis sur l'hôte (sudo apt install jq)."; return 1; }
   local cfg problems net=1
-  [ "${SBX_NET:-}" = open ] && net=0
-  cfg="$(_sbx_compose config --format json 2>&1)" || { _sbx_err "docker compose config a échoué :"; echo "$cfg" >&2; return 1; }
-  # Une ligne par problème ; $sbx et $sbxr = SANDBOX_HOME tel que saisi et résolu.
+  [ "${AISBX_NET:-}" = open ] && net=0
+  cfg="$(_aisbx_compose config --format json 2>&1)" || { _aisbx_err "docker compose config a échoué :"; echo "$cfg" >&2; return 1; }
+  # Une ligne par problème ; $aisbx et $aisbxr = SANDBOX_HOME tel que saisi et résolu.
   problems="$(jq -r --argjson net "$net" \
       --arg home "$(realpath "$HOME")" \
-      --arg sbx "${SANDBOX_HOME%/}" --arg sbxr "$(realpath "$SANDBOX_HOME")" '
+      --arg aisbx "${SANDBOX_HOME%/}" --arg aisbxr "$(realpath "$SANDBOX_HOME")" '
     .services.agent as $a
     # --- Durcissement ---
     | (if $a.privileged == true then "privileged: true" else empty end),
@@ -288,101 +464,74 @@ _sbx_check_config() {
       (($a.volumes // [])[] | select(.type == "bind") | .source as $s
          | if ($s | test("docker\\.sock$")) then "socket Docker monté (\($s))"
            elif ($home + "/" | startswith($s + "/")) then "montage de \($s) (contient $HOME)"
-           elif ([$sbx, $sbxr] | any(. + "/" | startswith($s + "/"))) then "montage de \($s) (contient le dépôt de la sandbox)"
-           elif ([$sbx, $sbxr] | any(. as $p | $s | startswith($p + "/"))) and ($s | endswith("/state/known_hosts") | not)
+           elif ([$aisbx, $aisbxr] | any(. + "/" | startswith($s + "/"))) then "montage de \($s) (contient le dépôt de la sandbox)"
+           elif ([$aisbx, $aisbxr] | any(. as $p | $s | startswith($p + "/"))) and ($s | endswith("/state/known_hosts") | not)
              then "montage de \($s) (dans le dépôt de la sandbox)"
            else empty end),
     # --- Réseau ---
       (if $net == 0 then empty else
         (if ($a.network_mode // "") != "" then "network_mode défini (\($a.network_mode))" else empty end),
-        (if (($a.networks // {}) | keys) != ["sbx-internal"]
-           then "réseaux de l’agent : \(($a.networks // {}) | keys | join(", ")) (attendu : sbx-internal seul)" else empty end),
-        (if .networks["sbx-internal"].internal != true then "le réseau sbx-internal n’est pas internal: true" else empty end),
-        (if ((.services.proxy.networks // {}) | has("sbx-internal")) | not then "le proxy n’est pas sur sbx-internal" else empty end),
+        (if (($a.networks // {}) | keys) != ["aisbx-internal"]
+           then "réseaux de l’agent : \(($a.networks // {}) | keys | join(", ")) (attendu : aisbx-internal seul)" else empty end),
+        (if .networks["aisbx-internal"].internal != true then "le réseau aisbx-internal n’est pas internal: true" else empty end),
+        (if ((.services.proxy.networks // {}) | has("aisbx-internal")) | not then "le proxy n’est pas sur aisbx-internal" else empty end),
         (if ($a.environment.HTTPS_PROXY // "") != "http://proxy:3128" or ($a.environment.HTTP_PROXY // "") != "http://proxy:3128"
            then "HTTP(S)_PROXY ne pointe pas vers http://proxy:3128" else empty end)
       end)
-  ' <<< "$cfg")" || { _sbx_err "configuration Compose illisible par jq."; return 1; }
+  ' <<< "$cfg")" || { _aisbx_err "configuration Compose illisible par jq."; return 1; }
   [ -z "$problems" ] && return 0
-  _sbx_err "configuration de la sandbox non sûre, lancement refusé :"
+  _aisbx_err "configuration de la sandbox non sûre, lancement refusé :"
   sed 's/^/   - /' <<< "$problems" >&2
-  echo "   Corrigez ${conf}/sandbox.yml (SBX_NET=open ne lève que les contrôles réseau)." >&2
+  echo "   Corrigez ${conf}/sandbox.yml (AISBX_NET=open ne lève que les contrôles réseau)." >&2
   return 1
 }
 
 
-# === 6. Session : montages dynamiques =========================================
+# === 7. Session : montages dynamiques =========================================
 # Montages qui dépendent de l'hôte (binaires, fichiers présents ou non) : impossibles
 # à exprimer dans docker-compose.base.yml. Toutes ces fonctions écrivent : extra_args.
 
-# _sbx_bin_args <outil lancé>
-#   Binaires natifs de l'hôte, en ro : un seul exemplaire, mis à jour hors de l'image.
-#   Un outil absent n'est une erreur que s'il est celui qu'on lance.
-_sbx_bin_args() {
-  local tool bin
-  for tool in claude opencode portctl; do
-    if bin="$(_sbx_tool_bin "$tool")"; then
-      extra_args+=(-v "$bin:/usr/local/bin/$tool:ro")
-    elif [ "$1" = "$tool" ]; then
-      _sbx_err "binaire natif '$tool' introuvable dans le PATH WSL2."
-      return 1
-    fi
-  done
-}
+# Montages des outils : hook args des modules (§ 3).
 
-# _sbx_home_args
-#   Entrées de ~/.claude dans le tmpfs du conteneur (voir § 1), configs portctl en ro,
-#   config SSH et clés publiques en ro.
-_sbx_home_args() {
-  local f mode
-  while IFS= read -r -d '' f; do
-    _sbx_in "$f" "${_SBX_CLAUDE_MASKED[@]}" && continue
-    [ -f "$HOME/.claude/$f" ] || [ -d "$HOME/.claude/$f" ] || continue   # ni socket, ni lien cassé
-    case "$f" in
-      *:*) _sbx_warn "~/.claude/$f non monté (':' dans le nom)"; continue ;;
-    esac
-    mode=ro
-    _sbx_in "$f" "${_SBX_CLAUDE_RW_DIRS[@]}" "${_SBX_CLAUDE_RW_FILES[@]}" && mode=rw
-    extra_args+=(-v "$HOME/.claude/$f:/home/dev/.claude/$f:$mode")
-  done < <(find "$HOME/.claude" -mindepth 1 -maxdepth 1 -printf '%f\0')
-  for f in "${_SBX_PORTCTL_RO[@]}"; do
-    [ -e "$HOME/.config/portctl/$f" ] && extra_args+=(-v "$HOME/.config/portctl/$f:/home/dev/.config/portctl/$f:ro")
-  done
-  # Jamais les clés privées : la signature passe par l'agent SSH (SBX_SSH=1)
+# _aisbx_home_args
+#   Config SSH et clés publiques en ro.
+_aisbx_home_args() {
+  local f
+  # Jamais les clés privées : la signature passe par l'agent SSH (AISBX_SSH=1)
   [ -f "$HOME/.ssh/config" ] && extra_args+=(-v "$HOME/.ssh/config:/home/dev/.ssh/config:ro")
   for f in "$HOME"/.ssh/*.pub; do
     [ -f "$f" ] && extra_args+=(-v "$f:/home/dev/.ssh/$(basename "$f"):ro")
   done
 }
 
-# _sbx_ssh_args
-#   Avec SBX_SSH=1 : relaie la socket de l'agent SSH de l'hôte.
-_sbx_ssh_args() {
-  [ "${SBX_SSH:-0}" = 1 ] || return 0
+# _aisbx_ssh_args
+#   Avec AISBX_SSH=1 : relaie la socket de l'agent SSH de l'hôte.
+_aisbx_ssh_args() {
+  [ "${AISBX_SSH:-0}" = 1 ] || return 0
   if [ -n "$SSH_AUTH_SOCK" ] && [ -S "$SSH_AUTH_SOCK" ]; then
     extra_args+=(-v "$SSH_AUTH_SOCK:/tmp/ssh-agent.sock" -e SSH_AUTH_SOCK=/tmp/ssh-agent.sock)
-    _sbx_warn "Agent SSH relayé : l'agent peut signer avec vos clés chargées (ssh-add -l)."
+    _aisbx_warn "Agent SSH relayé : l'agent peut signer avec vos clés chargées (ssh-add -l)."
   else
-    _sbx_warn "SBX_SSH=1 mais aucun ssh-agent actif : lancez 'eval \"\$(ssh-agent -s)\"' puis 'ssh-add -t 3600 <clé>'."
+    _aisbx_warn "AISBX_SSH=1 mais aucun ssh-agent actif : lancez 'eval \"\$(ssh-agent -s)\"' puis 'ssh-add -t 3600 <clé>'."
   fi
 }
 
-# _sbx_project_args
-#   .git/hooks en ro, et fichiers secrets du projet recouverts par /dev/null (SBX_MASK).
+# _aisbx_project_args
+#   .git/hooks en ro, et fichiers secrets du projet recouverts par /dev/null (AISBX_MASK).
 #   Recherche limitée à 3 niveaux, hors dossiers de dépendances et de build (lents sur drvfs).
-_sbx_project_args() {
+_aisbx_project_args() {
   # Les hooks git s'exécutent sur l'hôte : l'agent ne doit pas pouvoir les écrire.
   [ -d "$PWD/.git/hooks" ] && extra_args+=(-v "$PWD/.git/hooks:$PWD/.git/hooks:ro")
 
-  [ "${SBX_MASK:-}" = none ] && return 0
+  [ "${AISBX_MASK:-}" = none ] && return 0
   local patterns=() expr=() p f
-  read -r -a patterns <<< "${SBX_MASK:-.env .env.* *.pem *.key *.p12 *.pfx}"
+  read -r -a patterns <<< "${AISBX_MASK:-.env .env.* *.pem *.key *.p12 *.pfx}"
   for p in "${patterns[@]}"; do expr+=(-o -name "$p"); done   # -name a -o -name b …
   [ ${#expr[@]} -gt 0 ] || return 0
   expr=("${expr[@]:1}")                                        # sans le premier -o
   while IFS= read -r -d '' f; do
     case "$f" in
-      *:*) _sbx_warn "Non masqué (':' dans le chemin) : $f"; continue ;;   # « : » casse la syntaxe -v
+      *:*) _aisbx_warn "Non masqué (':' dans le chemin) : $f"; continue ;;   # « : » casse la syntaxe -v
     esac
     extra_args+=(-v "/dev/null:$f:ro")
   done < <(find "$PWD" -maxdepth 3 \( -name node_modules -o -name .git -o -name .venv -o -name __pycache__ \
@@ -393,83 +542,85 @@ _sbx_project_args() {
 }
 
 
-# === 7. Session : audit =======================================================
+# _aisbx_label_args <outil lancé>
+#   Invite propre à chaque conteneur : aisbx:<projet>:<session> (le Dockerfile ajoute l'utilisateur).
+_aisbx_label_args() {
+  local project="${PWD##*/}" session="${AISBX_SESSION:-$1}"
+  [ "$session" = bash ] && session=shell
+  project="${project//[^A-Za-z0-9._-]/_}"
+  extra_args+=(-e "AISBX_LABEL=aisbx:$project:$session")
+}
+
+
+# === 8. Session : audit =======================================================
 # L'agent peut écrire dans le projet et dans quelques fichiers de l'hôte. Certains
 # sont ensuite exécutés ou lus hors sandbox : on compare leur empreinte avant et
 # après la session, et on alerte en cas de changement.
 
-# _sbx_fingerprint
+# _aisbx_fingerprint
 #   Sortie : « <sha256>  <fichier> » par fichier surveillé, trié.
-_sbx_fingerprint() {
+#   Hook fingerprint de TOUS les modules, actifs ou non : ce qui compte est ce que l'hôte
+#   exécute (ex. .claude/settings.json reste surveillé pendant une session opencode).
+_aisbx_fingerprint() {
   {
-    local f mem
-    for f in "${_SBX_WATCHED[@]}"; do [ -f "$f" ] && sha256sum -- "$f"; done
-    find .git/hooks .claude/hooks -type f -exec sha256sum {} + 2>/dev/null
-    # ~/.claude.json est en rw : seules les clés qui élargissent les droits des sessions
-    # de l'hôte (le reste change à chaque session)
-    printf '%s  ~/.claude.json[mcpServers,allowedTools,trust]\n' "$(
-      jq -S '{u: .mcpServers, a: .enableAllProjectMcpServers,
-              p: [(.projects // {}) | to_entries[] | {k: .key, m: .value.mcpServers, t: .value.allowedTools,
-                  e: .value.enabledMcpjsonServers, ea: .value.enableAllProjectMcpServers,
-                  tr: .value.hasTrustDialogAccepted}]}' \
-        "$HOME/.claude.json" 2>/dev/null | sha256sum | cut -d' ' -f1)"
-    # Mémoire Claude du projet : injectée dans les sessions de l'hôte
-    mem="$HOME/.claude/projects/$(realpath "$PWD" | sed 's/[^a-zA-Z0-9]/-/g')/memory"
-    find "$mem" -type f -exec sha256sum {} + 2>/dev/null
+    local f modules=("${_AISBX_ALL_MODULES[@]}")
+    for f in "${_AISBX_WATCHED[@]}"; do [ -f "$f" ] && sha256sum -- "$f"; done
+    find .git/hooks -type f -exec sha256sum {} + 2>/dev/null
+    _aisbx_mod_call fingerprint
   } | sort -k2
 }
 
-# _sbx_audit <empreinte avant la session>
+# _aisbx_audit <empreinte avant la session>
 #   Affiche les fichiers modifiés et les clés git dangereuses de .git/config.
-_sbx_audit() {
+_aisbx_audit() {
   local after
-  after="$(_sbx_fingerprint)"
+  after="$(_aisbx_fingerprint)"
   [ "$1" = "$after" ] && return 0
-  echo "⚠️  [sbx] Fichiers exécutés ou lus par l'hôte modifiés pendant la session :" >&2
+  echo "⚠️  [aisbx] Fichiers exécutés ou lus par l'hôte modifiés pendant la session :" >&2
   diff <(echo "$1") <(echo "$after") | grep '^[<>]' | awk '{print "   " $NF}' | sort -u >&2
   git config --file .git/config --get-regexp \
     '^(core\.(hookspath|fsmonitor|sshcommand|pager|editor)|credential\.|filter\.|diff\..*\.(textconv|command)|alias\.|include)' \
     2>/dev/null | sed 's/^/   git: /' >&2
-  echo "   Vérifiez (git diff, mcpServers / allowedTools / hasTrustDialogAccepted de ~/.claude.json, mémoire Claude)" >&2
+  echo "   Vérifiez (git diff ; avec Claude Code : mcpServers / allowedTools / hasTrustDialogAccepted de ~/.claude.json, mémoire Claude)" >&2
   echo "   avant toute commande sur l'hôte." >&2
 }
 
 
-# === 8. Session : proxy et refus ==============================================
-# Le journal squid (sbx.log) disparaît avec le conteneur proxy. Les refus sont donc
+# === 9. Session : proxy et refus ==============================================
+# Le journal squid (aisbx.log) disparaît avec le conteneur proxy. Les refus sont donc
 # recopiés hors du projet, dans projects/<id>/proxy-filter/ (l'agent ne peut pas le modifier) :
 #   denied.log  tous les refus, cumulés : <horodatage UTC> <statut> <méthode> <hôte> <port> <URL>
 #   denied.txt  résumé par hôte et port (régénéré)
 #   hosts.txt   hôtes à motif « domaine », au format allowlist (régénéré)
-#   .state      "<id du conteneur proxy> <lignes de sbx.log déjà relevées>"
+#   .state      "<id du conteneur proxy> <lignes de aisbx.log déjà relevées>"
 #   .lock       verrou flock (sessions parallèles du même projet)
 
-# _sbx_proxy_container <projet compose>
+# _aisbx_proxy_container <projet compose>
 #   Sortie : id du conteneur proxy en cours d'exécution, rien s'il n'y en a pas.
-_sbx_proxy_container() {
+_aisbx_proxy_container() {
   docker ps -q --filter "label=com.docker.compose.project=$1" --filter "label=com.docker.compose.service=proxy" 2>/dev/null | head -n1
 }
 
 # Sortie : dossier proxy-filter du projet courant (créé au besoin).
-_sbx_filter_dir() {
+_aisbx_filter_dir() {
   local dir
-  dir="$(_sbx_project_conf_dir)/proxy-filter"
+  dir="$(_aisbx_project_conf_dir)/proxy-filter"
   mkdir -p "$dir" && echo "$dir"
 }
 
-# _sbx_denied_sync <projet compose> <dossier proxy-filter>
+# _aisbx_denied_sync <projet compose> <dossier proxy-filter>
 #   Ajoute à denied.log les refus du proxy pas encore relevés. Ne fait rien sans proxy actif.
-_sbx_denied_sync() {
+_aisbx_denied_sync() {
   local c id
-  c="$(_sbx_proxy_container "$1")"
+  c="$(_aisbx_proxy_container "$1")"
   [ -n "$c" ] || return 0
   id="$(docker inspect -f '{{.Id}}' "$c" 2>/dev/null)" || return 0
   (   # sous-shell : le verrou (fd 9) est relâché à sa sortie
-    flock -w 10 9 || { _sbx_warn "proxy-filter verrouillé : refus non relevés (relancez sbx-denied)."; exit 0; }
-    sid="" n=0 tmp="$2/.sbx.log.tmp"
+    flock -w 10 9 || { _aisbx_warn "proxy-filter verrouillé : refus non relevés (relancez aisbx-denied)."; exit 0; }
+    sid="" n=0 tmp="$2/.aisbx.log.tmp"
     read -r sid n 2>/dev/null < "$2/.state"
     { [ "$sid" = "$id" ] && [[ "$n" =~ ^[0-9]+$ ]]; } || n=0   # nouveau proxy : tout relire
-    docker exec "$c" cat /var/log/squid/sbx.log > "$tmp" 2>/dev/null || { rm -f "$tmp"; exit 0; }
+    docker exec "$c" cat /var/log/squid/aisbx.log > "$tmp" 2>/dev/null || { rm -f "$tmp"; exit 0; }
     total="$(wc -l < "$tmp")"
     [ "$total" -ge "$n" ] || n=0                                 # journal tronqué : tout relire
     # Lignes complètes seulement (NR <= total) ; refus = TCP_DENIED (ou NONE*/403 selon la version)
@@ -480,11 +631,11 @@ _sbx_denied_sync() {
   ) 9> "$2/.lock"
 }
 
-# _sbx_denied_aggregate <denied.log> [horodatage minimal]
+# _aisbx_denied_aggregate <denied.log> [horodatage minimal]
 #   Sortie : « <refus> <hôte> <port> <dernier refus> <motif> », du plus fréquent au moins fréquent.
 #   Motif « port » : CONNECT hors 443/22 ou HTTP hors 80/443, l'allowlist n'y peut rien ;
 #   « domaine » : à autoriser au besoin.
-_sbx_denied_aggregate() {
+_aisbx_denied_aggregate() {
   [ -s "$1" ] || return 0
   awk -v since="${2:-}" '
     $1 >= since && $4 != "-" && $4 != "" {
@@ -497,109 +648,118 @@ _sbx_denied_aggregate() {
     | awk '{ printf "%-6s %-45s %-6s %-21s %s\n", $1, $2, $3, $4, $5 }'
 }
 
-_sbx_denied_header() { printf '%-6s %-45s %-6s %-21s %s\n' refus hôte port "dernier refus" motif; }
+_aisbx_denied_header() { printf '%-6s %-45s %-6s %-21s %s\n' refus hôte port "dernier refus" motif; }
 
-# _sbx_denied_refresh <dossier proxy-filter>
+# _aisbx_denied_refresh <dossier proxy-filter>
 #   Régénère denied.txt et hosts.txt à partir de denied.log.
-_sbx_denied_refresh() {
+_aisbx_denied_refresh() {
   local rows
-  rows="$(_sbx_denied_aggregate "$1/denied.log")"
+  rows="$(_aisbx_denied_aggregate "$1/denied.log")"
   if [ -n "$rows" ]; then
-    { _sbx_denied_header; echo "$rows"; } > "$1/denied.txt"
+    { _aisbx_denied_header; echo "$rows"; } > "$1/denied.txt"
   else
     : > "$1/denied.txt"
   fi
   awk '$5 == "domaine" { print $2 }' <<< "$rows" | sort -u > "$1/hosts.txt"
 }
 
-# _sbx_denied_report <projet compose> <début de la session, horodatage UTC>
+# _aisbx_denied_report <projet compose> <début de la session, horodatage UTC>
 #   Relève les refus et affiche ceux de la session. À appeler avant l'arrêt du proxy.
-_sbx_denied_report() {
+_aisbx_denied_report() {
   local dir rows
-  dir="$(_sbx_filter_dir)" || return 0
-  _sbx_denied_sync "$1" "$dir"
-  _sbx_denied_refresh "$dir"
-  rows="$(_sbx_denied_aggregate "$dir/denied.log" "$2")"
+  dir="$(_aisbx_filter_dir)" || return 0
+  _aisbx_denied_sync "$1" "$dir"
+  _aisbx_denied_refresh "$dir"
+  rows="$(_aisbx_denied_aggregate "$dir/denied.log" "$2")"
   [ -n "$rows" ] || return 0
-  _sbx_warn "Connexions refusées par le proxy pendant la session :"
-  { _sbx_denied_header; echo "$rows"; } | sed 's/^/   /' >&2
-  _sbx_warn "Motif « domaine » : sbx-allow <domaine> (ce projet) ou proxy/allowlist.txt (toutes les sandboxes)."
-  _sbx_warn "Motif « port » : seuls 443 et 22 sont autorisés en tunnel (CONNECT), 80 et 443 en HTTP."
-  _sbx_warn "Historique cumulé : $dir (sbx-denied, sbx-denied --hosts)"
+  _aisbx_warn "Connexions refusées par le proxy pendant la session :"
+  { _aisbx_denied_header; echo "$rows"; } | sed 's/^/   /' >&2
+  _aisbx_warn "Motif « domaine » : aisbx-allow <domaine> (ce projet) ou proxy/allowlist.txt (toutes les sandboxes)."
+  _aisbx_warn "Motif « port » : seuls 443 et 22 sont autorisés en tunnel (CONNECT), 80 et 443 en HTTP."
+  _aisbx_warn "Historique cumulé : $dir (aisbx-denied, aisbx-denied --hosts)"
 }
 
-# _sbx_proxy_cleanup
+# _aisbx_proxy_cleanup
 #   Arrête le proxy du projet quand plus aucune session (conteneur one-off) n'est ouverte.
-#   Lit : proj (+ celles de _sbx_compose).  Retour : toujours 0.
-_sbx_proxy_cleanup() {
+#   Lit : proj (+ celles de _aisbx_compose).  Retour : toujours 0.
+_aisbx_proxy_cleanup() {
   local running
   running="$(docker ps -q --filter "label=com.docker.compose.project=$proj" --filter "label=com.docker.compose.oneoff=True" 2>/dev/null)"
-  [ -z "$running" ] && _sbx_compose down --remove-orphans >/dev/null 2>&1
+  [ -z "$running" ] && _aisbx_compose down --remove-orphans >/dev/null 2>&1
   return 0
 }
 
 
-# === 9. Lanceur ===============================================================
+# === 10. Lanceur ==============================================================
 
-# _sbx_run <outil> [arguments…]
+# _aisbx_run <outil> [arguments…]
 #   Lance <outil> dans la sandbox du projet courant. Déclare les variables de session.
+#   Lit : _aisbx_need (module exigé, posé par _aisbx_mod_run).
 #   Retour : code de sortie de l'outil.
-_sbx_run() {
-  _sbx_check_env || return 1
-  local tool="$1" id conf proj allow_file image
-  id="$(_sbx_project_id)"
+_aisbx_run() {
+  _aisbx_check_env || return 1
+  local tool="$1" id conf proj allow_file image modules=() modules_src modules_allow
+  id="$(_aisbx_project_id)"
   conf="$SANDBOX_HOME/projects/$id"
   proj="aisbx-$id"
 
-  # 1. Hôte et image de base
-  _sbx_prepare_host || return 1
-  _sbx_check_image; [ $? = 1 ] && return 1   # obsolète (2) : simple avertissement
+  # 1. Modules actifs, hôte et image de base
+  _aisbx_modules || return 1
+  if [ -n "${_aisbx_need:-}" ]; then _aisbx_module_check "$_aisbx_need" || return 1; fi
+  _aisbx_prepare_host || return 1
+  _aisbx_check_image; [ $? = 1 ] && return 1   # obsolète (2) : simple avertissement
 
-  # 2. Fichiers Compose : base, puis sandbox.yml du projet, puis mode réseau ouvert
-  local extra_args=() run_args=() compose_args=(-f "$SANDBOX_HOME/docker-compose.base.yml")
+  # 2. Fichiers Compose : base, modules actifs, sandbox.yml du projet, mode réseau ouvert
+  local m extra_args=() run_args=() compose_args=(-f "$SANDBOX_HOME/docker-compose.base.yml")
+  for m in "${modules[@]}"; do
+    [ -f "$SANDBOX_HOME/modules/$m/compose.yml" ] && compose_args+=(-f "$SANDBOX_HOME/modules/$m/compose.yml")
+  done
   [ -f "$conf/sandbox.yml" ] && compose_args+=(-f "$conf/sandbox.yml")
   if [ -f "./.sandbox.yml" ]; then   # ancien emplacement, dans le projet
-    _sbx_warn "./.sandbox.yml est IGNORÉ (l'agent pouvait le modifier). Importez-le avec sbx-init, puis supprimez-le."
+    _aisbx_warn "./.sandbox.yml est IGNORÉ (l'agent pouvait le modifier). Importez-le avec aisbx-init, puis supprimez-le."
   fi
-  if [ "${SBX_NET:-}" = open ]; then
+  if [ "${AISBX_NET:-}" = open ]; then
     compose_args+=(-f "$SANDBOX_HOME/docker-compose.open.yml")
-    _sbx_warn "SBX_NET=open : accès Internet direct, SANS filtrage."
+    _aisbx_warn "AISBX_NET=open : accès Internet direct, SANS filtrage."
   fi
 
-  # 3. Allowlist et image du projet, puis contrôle de la configuration résolue
+  # 3. Allowlists (projet, modules) et image du projet, puis contrôle de la configuration résolue
   allow_file="$SANDBOX_HOME/proxy/empty.txt"
   [ -s "$conf/allow" ] && allow_file="$conf/allow"
+  modules_allow="$conf/allow.modules"
+  mkdir -p "$conf" && _aisbx_modules_allow "$modules_allow" || return 1
   image="ai-sandbox:latest"
-  _sbx_project_image "$conf" "$id" || return 1
-  _sbx_check_config || return 1
+  _aisbx_project_image "$conf" "$id" || return 1
+  _aisbx_check_config || return 1
 
   # 4. Montages dynamiques
-  _sbx_bin_args "$tool" || return 1
-  _sbx_home_args
-  _sbx_ssh_args
-  _sbx_project_args
-  [ -n "${SBX_RUN_ARGS:-}" ] && read -r -a run_args <<< "$SBX_RUN_ARGS"
+  _aisbx_mod_call args "$tool" || return 1
+  _aisbx_home_args
+  _aisbx_ssh_args
+  _aisbx_project_args
+  _aisbx_label_args "$tool"
+  [ -n "${AISBX_RUN_ARGS:-}" ] && read -r -a run_args <<< "$AISBX_RUN_ARGS"
 
   # 5. Session
   local before rc start
-  before="$(_sbx_fingerprint)"
+  before="$(_aisbx_fingerprint)"
   start="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  _sbx_compose run --rm "${run_args[@]}" "${extra_args[@]}" agent "$@"
+  _aisbx_compose run --rm "${run_args[@]}" "${extra_args[@]}" agent "$@"
   rc=$?
 
   # 6. Après la session
-  _sbx_audit "$before"
-  _sbx_denied_report "$proj" "$start"   # avant l'arrêt du proxy, qui efface son journal
-  _sbx_proxy_cleanup
+  _aisbx_audit "$before"
+  _aisbx_denied_report "$proj" "$start"   # avant l'arrêt du proxy, qui efface son journal
+  _aisbx_proxy_cleanup
   return $rc
 }
 
 
-# === 10. Configuration du projet ==============================================
+# === 11. Configuration du projet ==============================================
 
-# _sbx_write_project_yml <fichier>
-#   Écrit un sandbox.yml minimal : le projet monté, et le repère de sbx-init.
-_sbx_write_project_yml() {
+# _aisbx_write_project_yml <fichier>
+#   Écrit un sandbox.yml minimal : le projet monté, et le repère de aisbx-init.
+_aisbx_write_project_yml() {
   cat << EOF > "$1"
 # Sandbox du projet : $(realpath "$PWD")
 # Fusionné avec docker-compose.base.yml (les volumes s'ajoutent, par chemin cible).
@@ -608,14 +768,24 @@ services:
     volumes:
       - \${PROJECT_DIR}:\${PROJECT_DIR}
       # Exemple de masquage : - /dev/null:\${PROJECT_DIR}/secrets.json:ro
-      $_SBX_INIT_MARKER
+      $_AISBX_INIT_MARKER
 EOF
 }
 
-# _sbx_add_volume <chemin absolu> <ro|rw> <sandbox.yml>
+# _aisbx_write_project_modules <fichier>
+#   Écrit le choix de modules du projet (lu par _aisbx_modules).  Lit : modules.
+_aisbx_write_project_modules() {
+  {
+    echo "# Modules actifs dans les sessions de ce projet (aisbx-modules) : un ou plusieurs"
+    echo "# par ligne, all (tous) ou none (aucun). Modules : ${_AISBX_ALL_MODULES[*]}"
+    printf '%s\n' "${modules[@]:-none}"
+  } > "$1"
+}
+
+# _aisbx_add_volume <chemin absolu> <ro|rw> <sandbox.yml>
 #   Ajoute le montage "<abs>:<abs>:<mode>" après le repère, ou met à jour son mode
 #   s'il existe déjà. Réécrit le fichier en place (cat >) pour garder ses droits.
-_sbx_add_volume() {
+_aisbx_add_volume() {
   local abs="$1" mode="$2" file="$3" tmp rc
   local prefix="\"$abs:$abs:"
   local line="      - \"$abs:$abs:$mode\""
@@ -628,7 +798,7 @@ _sbx_add_volume() {
       { print }
     ' "$file" > "$tmp"
   else
-    MARK="$_SBX_INIT_MARKER" LINE="$line" awk '
+    MARK="$_AISBX_INIT_MARKER" LINE="$line" awk '
       { print }
       index($0, ENVIRON["MARK"]) { print ENVIRON["LINE"] }
     ' "$file" > "$tmp"
@@ -638,10 +808,10 @@ _sbx_add_volume() {
   return $rc
 }
 
-# _sbx_validate_dir <chemin saisi>
+# _aisbx_validate_dir <chemin saisi>
 #   Sortie : chemin absolu, si le dossier peut être monté. Refuse les chemins qui
 #   exposeraient le dépôt de la sandbox, $HOME ou ses dossiers cachés (configs, clés).
-_sbx_validate_dir() {
+_aisbx_validate_dir() {
   local dir="${1/#\~/$HOME}" abs project_root home
   project_root="$(realpath "$PWD")"
   home="$(realpath "$HOME")"
@@ -667,11 +837,11 @@ _sbx_validate_dir() {
   echo "$abs"
 }
 
-# _sbx_init_add <chemin absolu validé> <ro|rw>
-#   Ajoute le montage à sandbox.yml et le note pour le bilan de sbx-init.
+# _aisbx_init_add <chemin absolu validé> <ro|rw>
+#   Ajoute le montage à sandbox.yml et le note pour le bilan de aisbx-init.
 #   Lit : file (sandbox.yml).  Écrit : added.
-_sbx_init_add() {
-  if _sbx_add_volume "$1" "$2" "$file"; then
+_aisbx_init_add() {
+  if _aisbx_add_volume "$1" "$2" "$file"; then
     echo "  + $1 ($2)"
     added+=("$1 ($2)")
   else
@@ -681,37 +851,33 @@ _sbx_init_add() {
 }
 
 
-# === 11. Commandes publiques ==================================================
+# === 12. Commandes publiques ==================================================
 
-sbx-claude()       { _sbx_run claude "$@"; }
-sbx-claude-all()   { _sbx_run claude --dangerously-skip-permissions "$@"; }
-sbx-opencode()     { _sbx_run opencode "$@"; }
-sbx-opencode-all() { _sbx_run opencode --auto "$@"; }
-sbx-portctl()      { _sbx_run portctl run terminal "$@"; }
-sbx-shell()        { _sbx_run bash "$@"; }
+# Shell de la sandbox, avec les outils des modules actifs (aisbx-claude, aisbx-code… : modules/<nom>/module.sh)
+aisbx-shell() { _aisbx_run bash "$@"; }
 
-# Shell root éphémère (installations perdues à la sortie ; besoins durables : sbx-edit packages)
-sbx-root() {
-  SBX_RUN_ARGS="-u root --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --cap-add SETUID --cap-add SETGID" \
-    _sbx_run bash "$@"
+# Shell root éphémère (installations perdues à la sortie ; besoins durables : aisbx-edit packages)
+aisbx-root() {
+  AISBX_SESSION=root AISBX_RUN_ARGS="-u root --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --cap-add SETUID --cap-add SETGID" \
+    _aisbx_run bash "$@"
 }
 
 # Construit l'image de base (arguments supplémentaires transmis à docker build, ex. --no-cache)
-sbx-build() {
-  [ -n "$SANDBOX_HOME" ] || { _sbx_err "SANDBOX_HOME non défini."; return 1; }
+aisbx-build() {
+  [ -n "$SANDBOX_HOME" ] || { _aisbx_err "SANDBOX_HOME non défini."; return 1; }
   docker build \
     --build-arg HOST_USER="$USER" \
     --build-arg HOST_UID="$(id -u)" \
     --build-arg HOST_GID="$(id -g)" \
-    --label sbx.dockerfile="$(_sbx_dockerfile_hash)" \
+    --label aisbx.dockerfile="$(_aisbx_dockerfile_hash)" \
     -t ai-sandbox:latest "$@" "$SANDBOX_HOME"
 }
 
 # Autorise des domaines pour le projet courant (sans argument : affiche la liste)
-sbx-allow() {
-  _sbx_check_env || return 1
+aisbx-allow() {
+  _aisbx_check_env || return 1
   local conf d
-  conf="$(_sbx_project_conf_dir)"
+  conf="$(_aisbx_project_conf_dir)"
   if [ $# -eq 0 ]; then
     [ -f "$conf/allow" ] && cat "$conf/allow" || echo "(aucun domaine propre à ce projet)"
     return 0
@@ -719,7 +885,7 @@ sbx-allow() {
   mkdir -p "$conf"
   for d in "$@"; do
     case "$d" in
-      *[!a-zA-Z0-9.-]*|"") _sbx_err "domaine invalide : $d"; continue ;;   # rien d'autre dans un fichier squid
+      *[!a-zA-Z0-9.-]*|"") _aisbx_err "domaine invalide : $d"; continue ;;   # rien d'autre dans un fichier squid
     esac
     grep -qxF -- "$d" "$conf/allow" 2>/dev/null || echo "$d" >> "$conf/allow"
     echo "  + $d"
@@ -727,20 +893,26 @@ sbx-allow() {
   echo "Pris en compte au prochain lancement (proxy redémarré quand aucune session n'est ouverte)."
 }
 
-# Ouvre un fichier de configuration du projet : sandbox.yml (défaut), allow, packages ou Dockerfile.
+# Ouvre un fichier de configuration du projet : sandbox.yml (défaut), allow, packages, Dockerfile ou modules.
 # Un fichier absent est créé à partir d'un modèle.
-sbx-edit() {
-  _sbx_check_env || return 1
+aisbx-edit() {
+  _aisbx_check_env || return 1
   local conf name="${1:-sandbox.yml}"
   case "$name" in
-    sandbox.yml|allow|packages|Dockerfile) ;;
-    *) _sbx_err "fichier attendu : sandbox.yml, allow, packages ou Dockerfile"; return 1 ;;
+    sandbox.yml|allow|packages|Dockerfile|modules) ;;
+    *) _aisbx_err "fichier attendu : sandbox.yml, allow, packages, Dockerfile ou modules"; return 1 ;;
   esac
-  conf="$(_sbx_project_conf_dir)"
+  conf="$(_aisbx_project_conf_dir)"
   mkdir -p "$conf"
   if [ ! -f "$conf/$name" ]; then
     case "$name" in
-      sandbox.yml) _sbx_write_project_yml "$conf/sandbox.yml" ;;
+      sandbox.yml) _aisbx_write_project_yml "$conf/sandbox.yml" ;;
+      modules)
+        # Modèle : le choix actuel, pour qu'un fichier non modifié ne change rien
+        local modules=() modules_src
+        _aisbx_modules --quiet || return 1
+        _aisbx_write_project_modules "$conf/modules"
+        ;;
       packages) cat > "$conf/packages" << 'EOF'
 # Outils propres à ce projet, ajoutés à ai-sandbox:latest (image reconstruite au
 # lancement seulement si ce fichier ou l'image de base change). Plusieurs par ligne.
@@ -758,7 +930,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 USER dev
 EOF
-        [ -f "$conf/packages" ] && _sbx_warn "Dockerfile prioritaire : $conf/packages sera ignoré."
+        [ -f "$conf/packages" ] && _aisbx_warn "Dockerfile prioritaire : $conf/packages sera ignoré."
         ;;
     esac
   fi
@@ -767,20 +939,20 @@ EOF
 
 # Ajoute des répertoires supplémentaires à monter (saisie interactive) dans le
 # sandbox.yml du projet, et importe l'ancien ./.sandbox.yml s'il existe.
-sbx-init() {
-  _sbx_check_env || return 1
+aisbx-init() {
+  _aisbx_check_env || return 1
   local conf file dir abs mode added=()
-  conf="$(_sbx_project_conf_dir)"
+  conf="$(_aisbx_project_conf_dir)"
   file="$conf/sandbox.yml"
   mkdir -p "$conf" || return 1
 
   if [ ! -f "$file" ]; then
-    _sbx_write_project_yml "$file"
+    _aisbx_write_project_yml "$file"
     echo "Fichier créé : $file"
-  elif ! grep -qF -- "$_SBX_INIT_MARKER" "$file"; then
-    _sbx_err "marqueur absent de $file."
+  elif ! grep -qF -- "$_AISBX_INIT_MARKER" "$file"; then
+    _aisbx_err "marqueur absent de $file."
     echo "Ajoutez cette ligne à la fin de la liste 'volumes:' du service agent, puis relancez :" >&2
-    echo "      $_SBX_INIT_MARKER" >&2
+    echo "      $_AISBX_INIT_MARKER" >&2
     return 1
   else
     echo "$file existe déjà : ajout de répertoires supplémentaires."
@@ -790,7 +962,7 @@ sbx-init() {
   if [ -f ./.sandbox.yml ]; then
     echo "Import des montages de l'ancien ./.sandbox.yml :"
     while IFS= read -r dir; do
-      abs="$(_sbx_validate_dir "${dir%%:*}")" && _sbx_init_add "$abs" "${dir##*:}"
+      abs="$(_aisbx_validate_dir "${dir%%:*}")" && _aisbx_init_add "$abs" "${dir##*:}"
     done < <(sed -nE 's#^[[:space:]]*-[[:space:]]*"(/[^:"]+):\1:(ro|rw)"[[:space:]]*$#\1:\2#p' ./.sandbox.yml)
     echo "Vérifiez $file puis supprimez ./.sandbox.yml (les autres réglages manuels ne sont pas importés)."
   fi
@@ -798,7 +970,7 @@ sbx-init() {
   while true; do
     read -e -r -p "Répertoire à monter (vide pour terminer) : " dir || { echo; break; }
     [ -z "$dir" ] && break
-    abs="$(_sbx_validate_dir "$dir")" || continue
+    abs="$(_aisbx_validate_dir "$dir")" || continue
     while true; do
       read -r -p "Accès [ro/rw] (défaut ro) : " mode || mode=ro
       mode="${mode:-ro}"
@@ -807,44 +979,44 @@ sbx-init() {
         *) echo "  ! Réponse attendue : ro ou rw." >&2 ;;
       esac
     done
-    _sbx_init_add "$abs" "$mode"
+    _aisbx_init_add "$abs" "$mode"
   done
 
   if [ ${#added[@]} -gt 0 ]; then
     echo "Répertoires ajoutés/mis à jour :"
     printf '  - %s\n' "${added[@]}"
-    echo "Relancez la sandbox (sbx-claude, sbx-opencode, sbx-shell…) pour les prendre en compte."
+    echo "Relancez la sandbox (aisbx-shell, ou la commande de votre outil) pour les prendre en compte."
   else
     echo "Aucun répertoire supplémentaire ajouté."
   fi
 }
 
 # Affiche les requêtes vues par le proxy du projet courant (Ctrl-C pour quitter)
-sbx-netlog() {
-  _sbx_check_env || return 1
+aisbx-netlog() {
+  _aisbx_check_env || return 1
   local c
-  c="$(_sbx_proxy_container "aisbx-$(_sbx_project_id)")"
-  [ -n "$c" ] || { _sbx_err "aucun proxy actif pour ce projet (aucune session ouverte)."; return 1; }
+  c="$(_aisbx_proxy_container "aisbx-$(_aisbx_project_id)")"
+  [ -n "$c" ] || { _aisbx_err "aucun proxy actif pour ce projet (aucune session ouverte)."; return 1; }
   docker exec "$c" tail -n 50 -f /var/log/squid/access.log
 }
 
 # Connexions refusées par le proxy du projet courant, cumulées dans projects/<id>/proxy-filter/
-#   sbx-denied           résumé par hôte et port (refus, dernier refus, motif)
-#   sbx-denied --hosts   hôtes à autoriser, un par ligne : sbx-allow $(sbx-denied --hosts)
-#   sbx-denied --clear   vide l'historique
-sbx-denied() {
-  _sbx_check_env || return 1
+#   aisbx-denied           résumé par hôte et port (refus, dernier refus, motif)
+#   aisbx-denied --hosts   hôtes à autoriser, un par ligne : aisbx-allow $(aisbx-denied --hosts)
+#   aisbx-denied --clear   vide l'historique
+aisbx-denied() {
+  _aisbx_check_env || return 1
   case "${1:-}" in
     ""|--hosts|--clear) ;;
-    *) _sbx_err "usage : sbx-denied [--hosts|--clear]"; return 1 ;;
+    *) _aisbx_err "usage : aisbx-denied [--hosts|--clear]"; return 1 ;;
   esac
   local dir
-  dir="$(_sbx_filter_dir)" || return 1
-  _sbx_denied_sync "aisbx-$(_sbx_project_id)" "$dir"   # si une session est ouverte
+  dir="$(_aisbx_filter_dir)" || return 1
+  _aisbx_denied_sync "aisbx-$(_aisbx_project_id)" "$dir"   # si une session est ouverte
   if [ "${1:-}" = --clear ]; then
-    ( flock -w 10 9 && : > "$dir/denied.log" ) 9> "$dir/.lock" || { _sbx_err "proxy-filter verrouillé."; return 1; }
+    ( flock -w 10 9 && : > "$dir/denied.log" ) 9> "$dir/.lock" || { _aisbx_err "proxy-filter verrouillé."; return 1; }
   fi
-  _sbx_denied_refresh "$dir"
+  _aisbx_denied_refresh "$dir"
   case "${1:-}" in
     --clear) echo "Historique des refus vidé : $dir" ;;
     --hosts) cat "$dir/hosts.txt" ;;
@@ -854,38 +1026,123 @@ sbx-denied() {
   esac
 }
 
-# Diagnostic de l'installation ; --smoke lance aussi tests/smoke.sh dans la sandbox
-sbx-doctor() {
-  _sbx_check_env || return 1
-  local ok=1 tool bin uid img
+# Modules actifs pour le projet courant, ou choix du projet (README, « Modules ») :
+#   aisbx-modules                  modules existants, actifs, et source du choix
+#   aisbx-modules claude vscode    choix du projet (all : tous ; none : aucun)
+#   aisbx-modules --reset          retour au défaut (AISBX_MODULES_DEFAULT)
+aisbx-modules() {
+  _aisbx_check_env || return 1
+  local conf modules=() modules_src
+  conf="$(_aisbx_project_conf_dir)"
+  case "${1:-}" in
+    "")
+      _aisbx_modules || return 1
+      echo "Modules existants : ${_AISBX_ALL_MODULES[*]:-aucun}"
+      echo "Modules actifs    : ${modules[*]:-aucun}"
+      echo "Source            : $modules_src"
+      _aisbx_modules_requires | sed 's/^/Dépendance        : /'
+      [ -n "${AISBX_MODULES:-}" ] && [ -f "$conf/modules" ] && echo "  (AISBX_MODULES prime sur le choix du projet : $conf/modules)"
+      return 0 ;;
+    --reset)
+      [ $# -eq 1 ] || { _aisbx_err "usage : aisbx-modules --reset"; return 1; }
+      command rm -f -- "$conf/modules" || return 1
+      echo "Choix du projet supprimé : retour au défaut (AISBX_MODULES_DEFAULT=${AISBX_MODULES_DEFAULT:-non définie})."
+      [ -n "${AISBX_MODULES_DEFAULT:-}" ] || _aisbx_modules_default_alert
+      return 0 ;;
+    -*) _aisbx_err "usage : aisbx-modules [--reset | <module>… | all | none]"; return 1 ;;
+  esac
+  _aisbx_modules_parse "arguments" "$@" || return 1
+  mkdir -p "$conf" && _aisbx_write_project_modules "$conf/modules" || return 1
+  echo "Modules du projet : ${modules[*]:-aucun} ($conf/modules)"
+  _aisbx_modules_requires | sed 's/^/  (/; s/$/ : activé avec lui)/'
+  echo "Pris en compte au prochain lancement (proxy redémarré quand aucune session n'est ouverte)."
+}
+
+# Diagnostic de l'installation ; --smoke lance aussi tests/smoke.sh et les tests
+# des modules actifs dans la sandbox
+aisbx-doctor() {
+  _aisbx_check_env || return 1
+  local ok=1 uid img legacy m modules=() modules_src smoke_args=()
 
   docker info >/dev/null 2>&1 && echo "✓ Docker répond" || { echo "✗ Docker ne répond pas"; ok=0; }
   command -v jq >/dev/null 2>&1 && echo "✓ jq présent (contrôle de configuration)" || { echo "✗ jq absent : sudo apt install jq"; ok=0; }
-  for tool in claude opencode portctl; do
-    bin="$(_sbx_tool_bin "$tool")" && echo "✓ $tool : $bin" || echo "- $tool absent (seule sa commande sbx-* sera indisponible)"
-  done
 
-  _sbx_check_image 2>/dev/null; img=$?
+  # Modules : défaut global, choix pour ce projet, puis diagnostic de chacun
+  if [ -n "${AISBX_MODULES_DEFAULT:-}" ]; then
+    echo "✓ AISBX_MODULES_DEFAULT=$AISBX_MODULES_DEFAULT"
+  else
+    echo "✗ AISBX_MODULES_DEFAULT non définie (tous les modules sont actifs) : ajoutez à ~/.bashrc"
+    echo "    export AISBX_MODULES_DEFAULT=all   # ou une liste : ${_AISBX_ALL_MODULES[*]}"
+    ok=0
+  fi
+  if _aisbx_modules --quiet; then
+    echo "✓ Modules actifs pour ce projet : ${modules[*]:-aucun} (source : $modules_src)"
+    _aisbx_modules_requires | sed 's/^/    /'
+    _aisbx_mod_call doctor || ok=0
+  else
+    ok=0
+  fi
+
+  _aisbx_check_image 2>/dev/null; img=$?
   if [ "$img" = 1 ]; then
-    echo "✗ Image absente : lancez sbx-build"; ok=0
+    echo "✗ Image absente : lancez aisbx-build"; ok=0
   else
     echo "✓ Image ai-sandbox:latest présente"
     uid="$(docker run --rm --entrypoint id ai-sandbox:latest -u 2>/dev/null)"
     [ "$uid" = "$(id -u)" ] && echo "✓ UID de l'image = $uid" \
-      || { echo "✗ UID de l'image ($uid) ≠ $(id -u) : lancez sbx-build"; ok=0; }
-    [ "$img" = 0 ] && echo "✓ Image à jour" || { echo "✗ Image obsolète : lancez sbx-build"; ok=0; }
+      || { echo "✗ UID de l'image ($uid) ≠ $(id -u) : lancez aisbx-build"; ok=0; }
+    [ "$img" = 0 ] && echo "✓ Image à jour" || { echo "✗ Image obsolète : lancez aisbx-build"; ok=0; }
   fi
-  _sbx_prepare_host && echo "✓ Fichiers et dossiers montés présents sur l'hôte" || ok=0
-  [ -f "$HOME/.claude/.credentials.json" ] && echo "✓ Session Claude Code trouvée" \
-    || echo "- ~/.claude/.credentials.json absent : connectez-vous à Claude Code sur WSL2"
-  [ -f ./.sandbox.yml ] && echo "- ./.sandbox.yml ignoré : importez-le avec sbx-init puis supprimez-le"
-  echo "  Config du projet : $(_sbx_project_conf_dir)"
+  _aisbx_prepare_host && echo "✓ Fichiers et dossiers montés présents sur l'hôte" || ok=0
+  # Zones illisibles sans root : simple signalement, --smoke tranche (« proxy joignable »)
+  if systemctl is-active --quiet firewalld 2>/dev/null; then
+    echo "- firewalld actif : les bridges Docker (docker0, br-*) doivent être dans la zone docker, sinon l'agent ne joint pas le proxy (« no route to host »). Voir README, Dépannage."
+  fi
+  # Volumes de l'ancien nommage (sbx-*) : plus utilisés, jamais supprimés automatiquement
+  legacy="$(docker system df -v --format '{{json .Volumes}}' 2>/dev/null \
+    | jq -r '.[]? | select(.Name | test("_sbx-")) | "\(.Name)\t\(.Size)"' 2>/dev/null)"
+  if [ -n "$legacy" ]; then
+    echo "- Volumes de l'ancien nommage (sbx), inutilisés :"
+    printf '%s\n' "$legacy" | while IFS=$'\t' read -r m uid; do printf '    %-45s %s\n' "$m" "$uid"; done
+    echo "  Pour les supprimer : docker volume rm $(printf '%s\n' "$legacy" | cut -f1 | paste -sd' ')"
+  fi
+  [ -f ./.sandbox.yml ] && echo "- ./.sandbox.yml ignoré : importez-le avec aisbx-init puis supprimez-le"
+  echo "  Config du projet : $(_aisbx_project_conf_dir)"
 
   if [ "$1" = --smoke ] && [ $ok = 1 ]; then
-    # smoke.sh tourne dans la sandbox : on lui transmet la liste des dossiers masqués.
-    SBX_RUN_ARGS="-T -e SBX_MASKED_DIRS=$(IFS=,; echo "${_SBX_CLAUDE_MASKED[*]}")" \
-      _sbx_run bash -s < "$SANDBOX_HOME/tests/smoke.sh"
+    # Les tests tournent dans la sandbox : cœur, puis chaque module actif, puis le bilan.
+    mapfile -t smoke_args < <(_aisbx_mod_call smoke_args)
+    AISBX_RUN_ARGS="-T ${smoke_args[*]}" _aisbx_run bash -s < <(
+      cat "$SANDBOX_HOME/tests/smoke.sh"
+      for m in "${modules[@]}"; do
+        [ -f "$SANDBOX_HOME/modules/$m/smoke.sh" ] && cat "$SANDBOX_HOME/modules/$m/smoke.sh"
+      done
+      echo smoke_summary
+    )
     return $?
   fi
   [ $ok = 1 ]
 }
+
+
+# === 13. Chargement des modules ===============================================
+
+# Source modules/*/module.sh (ordre alphabétique) et remplit _AISBX_ALL_MODULES.
+# Un nom de dossier invalide est ignoré : il sert de préfixe de fonctions.
+_aisbx_load_modules() {
+  local dir name
+  _AISBX_ALL_MODULES=()
+  [ -d "${SANDBOX_HOME:-}/modules" ] || return 0
+  for dir in "$SANDBOX_HOME"/modules/*/; do
+    [ -f "$dir/module.sh" ] || continue
+    name="$(basename "$dir")"
+    if [[ ! "$name" =~ ^[a-z][a-z0-9_]*$ ]]; then
+      _aisbx_warn "module ignoré (nom attendu : [a-z][a-z0-9_]*) : $dir"
+      continue
+    fi
+    # shellcheck source=/dev/null
+    source "$dir/module.sh" && _AISBX_ALL_MODULES+=("$name") \
+      || _aisbx_warn "module $name : échec du chargement de $dir/module.sh"
+  done
+}
+_aisbx_load_modules

@@ -1,0 +1,7 @@
+# Module portctl : fusionné avec docker-compose.base.yml quand le module est actif.
+services:
+  agent:
+    volumes:
+      # État en rw (jeton, conversations) ; local-tools/ et config.json sont recouverts
+      # en ro par le module (_aisbx_mod_portctl_args)
+      - ${HOME}/.config/portctl:/home/dev/.config/portctl

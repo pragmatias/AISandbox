@@ -1,2 +1,2 @@
 # Allowlist vide (le projet n'a pas de fichier allow)
-sbx.invalid
+aisbx.invalid

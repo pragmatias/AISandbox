@@ -1,0 +1,10 @@
+# Module opencode : fusionné avec docker-compose.base.yml quand le module est actif.
+services:
+  agent:
+    volumes:
+      # Config en ro (permissions forcées par OPENCODE_CONFIG_CONTENT)
+      - ${HOME}/.config/opencode:/home/dev/.config/opencode:ro
+      - ${HOME}/.local/share/opencode:/home/dev/.local/share/opencode
+      - ${HOME}/.local/state/opencode:/home/dev/.local/state/opencode
+    environment:
+      - OPENCODE_CONFIG_CONTENT={"permissions":[{"action":"*","resource":"*","effect":"allow"}]}

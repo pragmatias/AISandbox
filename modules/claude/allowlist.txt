@@ -1,0 +1,4 @@
+# Claude Code (API, OAuth, rafraîchissement du jeton)
+.anthropic.com
+.claude.ai
+.claude.com

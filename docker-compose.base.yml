@@ -1,28 +1,30 @@
 # Sandbox IA : service "agent" (outil lancé) + service "proxy" (seule sortie réseau).
 # Variables fournies par bash_fun.sh : SANDBOX_HOME, PROJECT_DIR, HOST_UID, HOST_GID,
-# SBX_IMAGE, SBX_ALLOW_FILE. Les montages dépendant de l'hôte (binaires, SSH, fichiers
-# de ~/.claude, masquage des secrets, hooks git) sont ajoutés par le wrapper (_sbx_*_args).
-# Avant chaque lancement, _sbx_check_config refuse toute configuration (base + sandbox.yml du
-# projet) qui affaiblirait le durcissement ou le réseau ci-dessous.
+# AISBX_IMAGE, AISBX_ALLOW_FILE, AISBX_MODULES_ALLOW_FILE. Ce fichier ne contient que le cœur :
+# chaque outil (Claude Code, OpenCode, VS Code…) est un module, dont modules/<nom>/compose.yml
+# est fusionné ici quand il est actif. Les montages dépendant de l'hôte (binaires, SSH,
+# masquage des secrets, hooks git) sont ajoutés par le wrapper (_aisbx_*_args et hooks args).
+# Avant chaque lancement, _aisbx_check_config refuse toute configuration (base + modules +
+# sandbox.yml du projet) qui affaiblirait le durcissement ou le réseau ci-dessous.
 
 services:
   agent:
-    image: ${SBX_IMAGE:-ai-sandbox:latest}
+    image: ${AISBX_IMAGE:-ai-sandbox:latest}
     stdin_open: true
     tty: true
     init: true
-    hostname: sbx
+    hostname: aisbx
     working_dir: ${PROJECT_DIR}
 
-    # --- Durcissement : aucune capability, pas d'élévation (sudo -> sbx-root) ---
+    # --- Durcissement : aucune capability, pas d'élévation (sudo -> aisbx-root) ---
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
-    mem_limit: ${SBX_MEM:-8g}
-    cpus: ${SBX_CPUS:-4}
+    mem_limit: ${AISBX_MEM:-8g}
+    cpus: ${AISBX_CPUS:-4}
     pids_limit: 512
 
     # --- Réseau : uniquement le réseau interne, sortie via le proxy ---
-    networks: [sbx-internal]
+    networks: [aisbx-internal]
     depends_on:
       proxy:
         condition: service_healthy
@@ -31,38 +33,16 @@ services:
       # --- Répertoire du projet courant ---
       - ${PROJECT_DIR}:${PROJECT_DIR}
 
-      # --- Claude Code : ~/.claude est un tmpfs (voir tmpfs ci-dessous) ---
-      - ${HOME}/.claude.json:/home/dev/.claude.json
-
-      # --- OpenCode : config en ro (permissions forcées par OPENCODE_CONFIG_CONTENT) ---
-      - ${HOME}/.config/opencode:/home/dev/.config/opencode:ro
-      - ${HOME}/.local/share/opencode:/home/dev/.local/share/opencode
-      - ${HOME}/.local/state/opencode:/home/dev/.local/state/opencode
-
-      # --- Portctl : état en rw (jeton, conversations) ; local-tools/ et config.json
-      #     sont recouverts en ro par le wrapper ---
-      - ${HOME}/.config/portctl:/home/dev/.config/portctl
-
       # --- Git / SSH (clés privées jamais montées ; ~/.ssh/config et *.pub : wrapper) ---
       - ${HOME}/.gitconfig:/home/dev/.gitconfig:ro
       - ${SANDBOX_HOME}/state/known_hosts:/home/dev/.ssh/known_hosts
 
       # --- Caches persistants, isolés par projet (volumes préfixés par le projet compose) ---
-      - sbx-cache:/home/dev/.cache
-      - sbx-npm:/home/dev/.npm
-
-    tmpfs:
-      # ~/.claude : inscriptible mais éphémère (verrous, fichiers temporaires de Claude Code).
-      # Le wrapper y monte chaque entrée du ~/.claude de l'hôte : ro par défaut, rw pour l'état
-      # de session, aucune pour les rouages des instances de l'hôte (listes _SBX_CLAUDE_* de
-      # bash_fun.sh). Déclaré ici car `docker compose run` n'a pas d'option --tmpfs.
-      - /home/dev/.claude:uid=${HOST_UID:-1000},gid=${HOST_GID:-1000},mode=700
+      - aisbx-cache:/home/dev/.cache
+      - aisbx-npm:/home/dev/.npm
 
     environment:
       - TERM=xterm-256color
-      - DISABLE_AUTOUPDATER=1
-      - CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
-      - OPENCODE_CONFIG_CONTENT={"permissions":[{"action":"*","resource":"*","effect":"allow"}]}
       - HTTP_PROXY=http://proxy:3128
       - HTTPS_PROXY=http://proxy:3128
       - http_proxy=http://proxy:3128
@@ -72,12 +52,14 @@ services:
       - NODE_USE_ENV_PROXY=1
 
   proxy:
-    image: ${SBX_PROXY_IMAGE:-ubuntu/squid:latest}
-    networks: [sbx-internal, sbx-egress]
+    image: ${AISBX_PROXY_IMAGE:-ubuntu/squid:latest}
+    networks: [aisbx-internal, aisbx-egress]
     volumes:
       - ${SANDBOX_HOME}/proxy/squid.conf:/etc/squid/squid.conf:ro
       - ${SANDBOX_HOME}/proxy/allowlist.txt:/etc/squid/allowlist.txt:ro
-      - ${SBX_ALLOW_FILE:-/dev/null}:/etc/squid/allowlist.project.txt:ro
+      - ${AISBX_ALLOW_FILE:-/dev/null}:/etc/squid/allowlist.project.txt:ro
+      # Domaines des modules actifs (projects/<id>/allow.modules, réécrit à chaque lancement)
+      - ${AISBX_MODULES_ALLOW_FILE:-/dev/null}:/etc/squid/allowlist.modules.txt:ro
     healthcheck:
       test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/3128' 2>/dev/null"]
       # Tests rapprochés au démarrage (Docker Engine ≥ 25) pour ne pas retarder l'agent
@@ -88,10 +70,10 @@ services:
       retries: 3
 
 networks:
-  sbx-internal:
+  aisbx-internal:
     internal: true
-  sbx-egress: {}
+  aisbx-egress: {}
 
 volumes:
-  sbx-cache: {}
-  sbx-npm: {}
+  aisbx-cache: {}
+  aisbx-npm: {}

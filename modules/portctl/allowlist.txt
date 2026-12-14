@@ -1,0 +1,2 @@
+# Portctl : à compléter (consultez "aisbx-netlog" ou le rapport de fin de session).
+# Les domaines d'OpenCode viennent du module opencode, toujours actif avec portctl.
