@@ -1000,6 +1000,43 @@ aisbx-netlog() {
   docker exec "$c" tail -n 50 -f /var/log/squid/access.log
 }
 
+# Reprend l'écran d'une session ouverte sur le projet courant, depuis un autre terminal :
+#   aisbx-join                     la seule session ouverte (sinon, affiche la liste)
+#   aisbx-join <session|conteneur> claude, shell, code… ou un nom de la liste
+# Le clavier est partagé ; Ctrl-] puis d pour quitter sans fermer la session.
+aisbx-join() {
+  _aisbx_check_env || return 1
+  [ $# -le 1 ] || { _aisbx_err "usage : aisbx-join [session|conteneur]"; return 1; }
+  local proj name age session row names=() rows=() found=()
+  proj="aisbx-$(_aisbx_project_id)"
+  while IFS='|' read -r name age; do
+    # Sans TTY (aisbx-doctor --smoke) : pas d'écran à reprendre
+    [ "$(docker inspect -f '{{.Config.Tty}}' "$name" 2>/dev/null)" = true ] || continue
+    session="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$name" 2>/dev/null \
+      | sed -n 's/^AISBX_LABEL=aisbx:[^:]*://p')"
+    row="$(printf '%-8s %-50s %s' "${session:-?}" "$name" "$age")"
+    names+=("$name")
+    rows+=("$row")
+    if [ -z "${1:-}" ] || [ "$1" = "$session" ] || [ "$1" = "$name" ]; then found+=("$name"); fi
+  done < <(docker ps --filter "label=com.docker.compose.project=$proj" --filter "label=com.docker.compose.oneoff=True" \
+             --format '{{.Names}}|{{.RunningFor}}' 2>/dev/null)
+
+  [ ${#names[@]} -gt 0 ] || { _aisbx_err "aucune session ouverte pour ce projet."; return 1; }
+  if [ ${#found[@]} -ne 1 ]; then
+    if [ ${#found[@]} -eq 0 ]; then
+      _aisbx_err "aucune session « $1 » pour ce projet. Sessions ouvertes :"
+    else
+      _aisbx_warn "Plusieurs sessions : précisez aisbx-join <session|conteneur>."
+    fi
+    printf '   %s\n' "${rows[@]}" >&2
+    return 1
+  fi
+
+  _aisbx_warn "Connexion à ${found[0]} : Ctrl-] puis d pour quitter. Clavier partagé : quitter l'outil ferme la session d'origine."
+  # Ctrl-P Ctrl-Q (défaut de Docker) gênerait bash et les TUI, qui utilisent Ctrl-P
+  docker attach --sig-proxy=false --detach-keys='ctrl-],d' "${found[0]}"
+}
+
 # Connexions refusées par le proxy du projet courant, cumulées dans projects/<id>/proxy-filter/
 #   aisbx-denied           résumé par hôte et port (refus, dernier refus, motif)
 #   aisbx-denied --hosts   hôtes à autoriser, un par ligne : aisbx-allow $(aisbx-denied --hosts)

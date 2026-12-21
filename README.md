@@ -46,7 +46,7 @@ flowchart LR
 ## Contenu du dépôt
 
 ```text
-~/Work/Sandbox/
+~/Work/Perso/AISandbox/
 ├── Dockerfile                # Image Ubuntu 24.04 (outils, Node LTS, uv, utilisateur dev aligné sur l'UID/GID WSL2, sans sudo)
 ├── docker-compose.base.yml   # Services "agent" (outil lancé) et "proxy" (seule sortie réseau)
 ├── docker-compose.open.yml   # Override AISBX_NET=open : Internet sans filtrage
@@ -92,7 +92,7 @@ flowchart LR
 
 ### 1. Préparer l'hôte WSL2
 
-Placez vos projets et `~/Work/Sandbox` dans le système de fichiers Linux de WSL2 (pas dans `/mnt/c`, qui dégrade fortement les performances de Docker). Le dépôt de la sandbox ne doit pas se trouver dans un projet que vous ouvrez avec elle.
+Placez vos projets et `~/Work/Perso/AISandbox` dans le système de fichiers Linux de WSL2 (pas dans `/mnt/c`, qui dégrade fortement les performances de Docker). Le dépôt de la sandbox ne doit pas se trouver dans un projet que vous ouvrez avec elle.
 
 Installez sur WSL2 les outils que vous utilisez (`claude`, `opencode`, `portctl`, VS Code avec Dev Containers) et connectez-vous-y une fois sur l'hôte. Seul le binaire de la commande lancée est exigé : un module dont l'outil est absent ne gêne pas les autres. Pour ne pas monter ses configurations, retirez-le de la liste des modules (§ 2).
 
@@ -100,7 +100,7 @@ Installez sur WSL2 les outils que vous utilisez (`claude`, `opencode`, `portctl`
 
 Les commandes `aisbx-*` sont des fonctions shell, définies dans `bash_fun.sh`. Il faut les charger dans chaque terminal WSL2 (et non sous Windows), à l'aide de deux lignes :
 
-- `export AISBX_HOME=…` : chemin absolu du dépôt Sandbox, c'est-à-dire le dossier qui contient `docker-compose.base.yml`. Adaptez `$HOME/Work/Sandbox` à votre emplacement. Ne redéfinissez pas `HOME`. Sans `AISBX_HOME`, toute commande `aisbx-*` s'arrête avec « AISBX_HOME doit pointer vers le dépôt de la sandbox ».
+- `export AISBX_HOME=…` : chemin absolu du dépôt Sandbox, c'est-à-dire le dossier qui contient `docker-compose.base.yml`. Adaptez `$HOME/Work/Perso/AISandbox` à votre emplacement. Ne redéfinissez pas `HOME`. Sans `AISBX_HOME`, toute commande `aisbx-*` s'arrête avec « AISBX_HOME doit pointer vers le dépôt de la sandbox ».
 - `source …/bash_fun.sh` : charge les fonctions `aisbx-*`. La garde `[ -f … ]` évite une erreur à chaque ouverture de terminal si le dépôt est déplacé.
 - `export AISBX_MODULES_DEFAULT=…` : modules actifs par défaut, `all` ou une liste (`"claude vscode"`). Sans elle, chaque lancement affiche une alerte et active tous les modules (voir « Modules »).
 
@@ -110,7 +110,7 @@ Ajoutez-les à la fin de `~/.bashrc`, **une seule fois** :
 cat >> ~/.bashrc << 'EOF'
 
 # --- Sandbox IA ---
-export AISBX_HOME="$HOME/Work/Sandbox"
+export AISBX_HOME="$HOME/Work/Perso/AISandbox"
 export AISBX_MODULES_DEFAULT=all   # ou une liste : "claude vscode"
 [ -f "$AISBX_HOME/bash_fun.sh" ] && source "$AISBX_HOME/bash_fun.sh"
 EOF
@@ -154,6 +154,7 @@ Placez-vous à la racine d'un projet (`cd ~/projets/mon-app`). Les commandes d'u
 | `aisbx-shell` | Ouvre un terminal `bash` dans la sandbox, avec les outils des modules actifs (`aisbx-shell -c "git status"` pour une commande ponctuelle). |
 | `aisbx-code` | Ouvre un shell dans la sandbox et y **attache VS Code**, avec votre configuration (module `vscode`, voir « VS Code dans la sandbox »). Quitter le shell ferme la session. |
 | `aisbx-root` | Ouvre un shell **root éphémère** (ex. `apt-get install`), dont les installations sont perdues à la sortie. |
+| `aisbx-join [session\|conteneur]` | Depuis un second terminal, reprend l'écran d'une session ouverte sur le projet (voir « Rejoindre une session »). |
 | `aisbx-init` | Ajoute des répertoires supplémentaires à monter (`ro`/`rw`) et importe un ancien `./.sandbox.yml`. |
 | `aisbx-allow [domaine…]` | Autorise des domaines pour ce projet. Sans argument, affiche la liste. |
 | `aisbx-modules [module…\|all\|none\|--reset]` | Choisit les modules actifs pour ce projet. Sans argument, affiche les modules actifs et la source du choix. |
@@ -161,6 +162,16 @@ Placez-vous à la racine d'un projet (`cd ~/projets/mon-app`). Les commandes d'u
 | `aisbx-netlog` | Affiche en direct les requêtes vues par le proxy du projet. |
 | `aisbx-denied [--hosts\|--clear]` | Affiche toutes les connexions refusées par le proxy pour ce projet (cumulées sur toutes les sessions) ; `--hosts` : hôtes à autoriser, un par ligne ; `--clear` : vide l'historique. |
 | `aisbx-build` / `aisbx-doctor [--smoke]` | Construction de l'image / diagnostic. |
+
+### Rejoindre une session
+
+`aisbx-join` affiche dans un second terminal le même écran qu'une session déjà ouverte sur le projet, par exemple la conversation Claude en cours. S'il y en a plusieurs, il les liste : précisez le type (`aisbx-join claude`) ou le nom du conteneur.
+
+- Le clavier est partagé : quitter l'outil depuis le second terminal ferme aussi la session d'origine. Pour quitter seulement le second terminal, tapez `Ctrl-]` puis `d`.
+- Le terminal d'origine doit rester ouvert (pas de mode détaché) ; l'audit et le rapport des refus s'y affichent.
+- Les deux terminaux partagent une seule taille d'écran : le dernier redimensionnement l'emporte.
+- L'historique antérieur n'est pas rejoué. Un outil plein écran se redessine ; un shell peut rester vide jusqu'à `Entrée`.
+- Rejoindre une session `aisbx-root` donne ce même shell root.
 
 ### Options par commande (variables d'environnement)
 
@@ -326,7 +337,7 @@ npm: @mermaid-js/mermaid-cli
 
 ```text
 $ aisbx-init
-Fichier créé : /home/moi/Work/Sandbox/projects/mon-app-3fa2c1/sandbox.yml
+Fichier créé : /home/moi/Work/Perso/AISandbox/projects/mon-app-3fa2c1/sandbox.yml
 Répertoire à monter (vide pour terminer) : ~/projets/shared-types
 Accès [ro/rw] (défaut ro) :
   + /home/moi/projets/shared-types (ro)
