@@ -1,0 +1,14 @@
+# Override chargé avec AISBX_ENGINE=podman (Podman rootless), juste après docker-compose.base.yml.
+services:
+  agent:
+    # Votre UID/GID est le même dans le conteneur et sur l'hôte (sinon les fichiers du
+    # projet appartiendraient à root dans la sandbox). Exigé par _aisbx_check_config.
+    userns_mode: keep-id
+    # SELinux (Fedora…) : accès aux montages sans réétiqueter les fichiers de l'hôte
+    security_opt: [label=disable]
+
+  proxy:
+    security_opt: [label=disable]
+    healthcheck:
+      # L'API de Podman ne transmet pas start_interval : sans cela, premier test utile après 30 s
+      interval: 2s

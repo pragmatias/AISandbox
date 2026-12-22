@@ -9,7 +9,8 @@ services:
       # Le module y monte chaque entrée du ~/.claude de l'hôte : ro par défaut, rw pour l'état
       # de session, aucune pour les rouages des instances de l'hôte (listes _AISBX_CLAUDE_* de
       # module.sh). Déclaré ici car `docker compose run` n'a pas d'option --tmpfs.
-      - /home/dev/.claude:uid=${HOST_UID:-1000},gid=${HOST_GID:-1000},mode=700
+      # AISBX_TMPFS_OPTS : posé par le wrapper avec Podman, qui refuse uid= et gid=.
+      - /home/dev/.claude:${AISBX_TMPFS_OPTS:-uid=${HOST_UID:-1000},gid=${HOST_GID:-1000},mode=700}
     environment:
       - DISABLE_AUTOUPDATER=1
       - CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1

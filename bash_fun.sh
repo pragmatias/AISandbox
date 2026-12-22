@@ -8,6 +8,7 @@
 # Les outils (claude, opencode, portctl, vscode…) sont des modules : modules/<nom>/ (§ 3).
 #
 # Variables d'environnement reconnues (par commande : AISBX_SSH=1 aisbx-claude) :
+#   AISBX_ENGINE=podman moteur de conteneurs : docker (défaut) ou podman, rootless (README, « Utiliser Podman »)
 #   AISBX_MODULES_DEFAULT="…"  modules actifs par défaut : all, none ou une liste (à définir dans ~/.bashrc)
 #   AISBX_MODULES="…"   modules actifs pour cette commande (prioritaire sur le choix du projet, aisbx-modules)
 #   AISBX_SSH=1         relaie l'agent SSH de WSL2 dans la sandbox
@@ -21,7 +22,7 @@
 #
 # Sommaire
 #    1. Configuration                 fichiers surveillés
-#    2. Utilitaires                   messages, identité du projet, garde-fous
+#    2. Utilitaires                   messages, moteur de conteneurs, identité du projet, garde-fous
 #    3. Modules                       choix des modules actifs, appel de leurs hooks
 #    4. Hôte                          sources des montages
 #    5. Images                        image de base, image propre au projet
@@ -84,14 +85,77 @@ _aisbx_tool_bin() {
   [ -n "$bin" ] && [ -f "$bin" ] && echo "$bin"
 }
 
+# _aisbx_engine
+#   Sortie : moteur de conteneurs choisi, docker (défaut) ou podman.
+_aisbx_engine() {
+  case "${AISBX_ENGINE:-docker}" in
+    docker|podman) echo "${AISBX_ENGINE:-docker}" ;;
+    *) _aisbx_err "AISBX_ENGINE=$AISBX_ENGINE : valeur attendue docker ou podman."; return 1 ;;
+  esac
+}
+
+# _aisbx_ctr <arguments…> : CLI du moteur choisi (docker et podman acceptent les mêmes ici).
+_aisbx_ctr() {
+  local engine
+  engine="$(_aisbx_engine)" || return 1
+  command "$engine" "$@"
+}
+
+# Sortie : socket de l'API de Podman rootless, utilisée par docker-compose.
+_aisbx_podman_socket() { echo "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/podman/podman.sock"; }
+
+# _aisbx_check_cli : moteur valide, et son CLI installé.
+_aisbx_check_cli() {
+  local engine
+  engine="$(_aisbx_engine)" || return 1
+  command -v "$engine" >/dev/null 2>&1 && return 0
+  _aisbx_err "$engine introuvable dans le PATH (moteur choisi par AISBX_ENGINE, docker par défaut)."
+  return 1
+}
+
+# _aisbx_check_engine
+#   Prérequis d'une session. Podman : rootless, docker-compose ≥ 2, socket de l'API, et
+#   contrôleurs cgroup délégués (sans eux, les limites mémoire/CPU sont inapplicables).
+_aisbx_check_engine() {
+  _aisbx_check_cli || return 1
+  [ "$(_aisbx_engine)" = podman ] || return 0
+  local uid version sock ctl have c missing=() bad=0
+  uid="$(id -u)"
+  if [ "$uid" = 0 ]; then
+    _aisbx_err "Podman n'est pris en charge qu'en rootless : lancez la sandbox avec votre utilisateur."
+    return 1
+  fi
+  version="$(docker-compose version --short 2>/dev/null)"
+  version="${version#v}"
+  if [[ ! "$version" =~ ^([0-9]+)\. ]] || [ "${BASH_REMATCH[1]:-0}" -lt 2 ]; then
+    _aisbx_err "docker-compose ≥ 2 requis avec Podman (trouvé : ${version:-aucun} ; podman-compose ne convient pas)."
+    bad=1
+  fi
+  sock="$(_aisbx_podman_socket)"
+  if [ ! -S "$sock" ]; then
+    _aisbx_err "socket Podman absent ($sock). Lancez : systemctl --user enable --now podman.socket"
+    bad=1
+  fi
+  ctl="/sys/fs/cgroup/user.slice/user-$uid.slice/user@$uid.service/cgroup.controllers"
+  have=" $(cat "$ctl" 2>/dev/null) "
+  for c in cpu memory pids; do
+    case "$have" in *" $c "*) ;; *) missing+=("$c") ;; esac
+  done
+  if [ ${#missing[@]} -gt 0 ]; then
+    _aisbx_err "contrôleurs cgroup non délégués à votre utilisateur (${missing[*]}) : les limites de ressources seraient inapplicables. Voir README, « Utiliser Podman »."
+    bad=1
+  fi
+  [ "$bad" = 0 ]
+}
+
 # _aisbx_image_label <image> <label>
 #   Sortie : valeur du label (vide s'il n'est pas posé).  Retour : 1 si l'image est absente.
 _aisbx_image_label() {
-  docker image inspect -f "{{ index .Config.Labels \"$2\" }}" "$1" 2>/dev/null
+  _aisbx_ctr image inspect -f "{{ index .Config.Labels \"$2\" }}" "$1" 2>/dev/null
 }
 
 # _aisbx_project_id
-#   Sortie : <nom du dossier>-<sha6 du chemin>, ex. 02-tech-4fe95c.
+#   Sortie : <nom du dossier>-<sha6 du chemin>, ex. mon-app-3fa2c1.
 #   Le hash distingue deux projets de même nom ; le nom rend projects/ lisible.
 _aisbx_project_id() {
   local root base
@@ -104,13 +168,14 @@ _aisbx_project_id() {
 _aisbx_project_conf_dir() { echo "$AISBX_HOME/projects/$(_aisbx_project_id)"; }
 
 # _aisbx_check_env
-#   Garde-fous communs à toutes les commandes : AISBX_HOME valide, et projet
+#   Garde-fous communs à toutes les commandes : AISBX_HOME et AISBX_ENGINE valides, et projet
 #   courant qui ne contient ni le dépôt de la sandbox ni $HOME.
 _aisbx_check_env() {
   if [ -z "$AISBX_HOME" ] || [ ! -f "$AISBX_HOME/docker-compose.base.yml" ]; then
     _aisbx_err "AISBX_HOME doit pointer vers le dépôt de la sandbox (docker-compose.base.yml introuvable)."
     return 1
   fi
+  _aisbx_engine >/dev/null || return 1
   local root home
   root="$(realpath "$PWD")"
   home="$(realpath "$AISBX_HOME")"
@@ -408,10 +473,10 @@ _aisbx_project_image() {
   else
     return 0
   fi
-  key="$( { printf '%s\n' "$df"; docker image inspect -f '{{.Id}}' ai-sandbox:latest; } | sha256sum | cut -c1-12)"
+  key="$( { printf '%s\n' "$df"; _aisbx_ctr image inspect -f '{{.Id}}' ai-sandbox:latest; } | sha256sum | cut -c1-12)"
   if [ "$(_aisbx_image_label "ai-sandbox:$id" aisbx.project)" != "$key" ]; then
     _aisbx_warn "Construction de l'image du projet (ai-sandbox:$id)…"
-    docker build -q --label aisbx.project="$key" -t "ai-sandbox:$id" - <<< "$df" >/dev/null || return 1
+    _aisbx_ctr build -q --label aisbx.project="$key" -t "ai-sandbox:$id" - <<< "$df" >/dev/null || return 1
   fi
   image="ai-sandbox:$id"
 }
@@ -421,8 +486,14 @@ _aisbx_project_image() {
 
 # _aisbx_compose <arguments de docker compose…>
 #   docker compose avec les variables attendues par docker-compose.base.yml.
+#   Podman : docker-compose autonome, branché sur le socket de Podman. Ce dernier refuse les
+#   options uid=/gid= d'un tmpfs, d'où AISBX_TMPFS_OPTS (le conteneur n'a qu'un utilisateur).
 #   Lit : proj, compose_args, image, allow_file, modules_allow.
 _aisbx_compose() {
+  local cmd=(docker compose)
+  if [ "$(_aisbx_engine)" = podman ]; then
+    cmd=(env DOCKER_HOST="unix://$(_aisbx_podman_socket)" AISBX_TMPFS_OPTS=mode=1777 docker-compose)
+  fi
   AISBX_HOME="$AISBX_HOME" \
   PROJECT_DIR="$PWD" \
   HOST_UID="$(id -u)" \
@@ -430,7 +501,7 @@ _aisbx_compose() {
   AISBX_IMAGE="$image" \
   AISBX_ALLOW_FILE="$allow_file" \
   AISBX_MODULES_ALLOW_FILE="$modules_allow" \
-    docker compose -p "$proj" "${compose_args[@]}" "$@"
+    "${cmd[@]}" -p "$proj" "${compose_args[@]}" "$@"
 }
 
 # _aisbx_check_config
@@ -438,6 +509,7 @@ _aisbx_compose() {
 #   avant le lancement. Refuse le lancement si :
 #     - durcissement (toujours) : privilèges, capabilities, espaces de noms de l'hôte,
 #       montage du socket Docker, de $HOME ou du dépôt de la sandbox ;
+#       avec Podman, aussi : montage de son socket, userns_mode autre que keep-id ;
 #     - réseau (sauf AISBX_NET=open) : l'agent pourrait sortir autrement que par le proxy.
 #   Les montages ajoutés par le wrapper (extra_args) ne font pas partie de cette
 #   configuration : ils sont construits ici, à partir de sources sûres.
@@ -448,7 +520,7 @@ _aisbx_check_config() {
   [ "${AISBX_NET:-}" = open ] && net=0
   cfg="$(_aisbx_compose config --format json 2>&1)" || { _aisbx_err "docker compose config a échoué :"; echo "$cfg" >&2; return 1; }
   # Une ligne par problème ; $aisbx et $aisbxr = AISBX_HOME tel que saisi et résolu.
-  problems="$(jq -r --argjson net "$net" \
+  problems="$(jq -r --argjson net "$net" --arg engine "$(_aisbx_engine)" \
       --arg home "$(realpath "$HOME")" \
       --arg aisbx "${AISBX_HOME%/}" --arg aisbxr "$(realpath "$AISBX_HOME")" '
     .services.agent as $a
@@ -460,9 +532,11 @@ _aisbx_check_config() {
          then "security_opt ne contient plus no-new-privileges:true" else empty end),
       ($a | to_entries[] | select((.key == "pid" or .key == "ipc" or .key == "userns_mode") and .value == "host")
          | "\(.key): host"),
+      (if $engine == "podman" and $a.userns_mode != "keep-id" then "userns_mode différent de keep-id" else empty end),
       (if (($a.devices // []) | length) > 0 then "devices exposés à l’agent" else empty end),
       (($a.volumes // [])[] | select(.type == "bind") | .source as $s
          | if ($s | test("docker\\.sock$")) then "socket Docker monté (\($s))"
+           elif $engine == "podman" and ($s | test("podman\\.sock$")) then "socket Podman monté (\($s))"
            elif ($home + "/" | startswith($s + "/")) then "montage de \($s) (contient $HOME)"
            elif ([$aisbx, $aisbxr] | any(. + "/" | startswith($s + "/"))) then "montage de \($s) (contient le dépôt de la sandbox)"
            elif ([$aisbx, $aisbxr] | any(. as $p | $s | startswith($p + "/"))) and ($s | endswith("/state/known_hosts") | not)
@@ -598,7 +672,7 @@ _aisbx_audit() {
 # _aisbx_proxy_container <projet compose>
 #   Sortie : id du conteneur proxy en cours d'exécution, rien s'il n'y en a pas.
 _aisbx_proxy_container() {
-  docker ps -q --filter "label=com.docker.compose.project=$1" --filter "label=com.docker.compose.service=proxy" 2>/dev/null | head -n1
+  _aisbx_ctr ps -q --filter "label=com.docker.compose.project=$1" --filter "label=com.docker.compose.service=proxy" 2>/dev/null | head -n1
 }
 
 # Sortie : dossier proxy-filter du projet courant (créé au besoin).
@@ -614,13 +688,13 @@ _aisbx_denied_sync() {
   local c id
   c="$(_aisbx_proxy_container "$1")"
   [ -n "$c" ] || return 0
-  id="$(docker inspect -f '{{.Id}}' "$c" 2>/dev/null)" || return 0
+  id="$(_aisbx_ctr inspect -f '{{.Id}}' "$c" 2>/dev/null)" || return 0
   (   # sous-shell : le verrou (fd 9) est relâché à sa sortie
     flock -w 10 9 || { _aisbx_warn "proxy-filter verrouillé : refus non relevés (relancez aisbx-denied)."; exit 0; }
     sid="" n=0 tmp="$2/.aisbx.log.tmp"
     read -r sid n 2>/dev/null < "$2/.state"
     { [ "$sid" = "$id" ] && [[ "$n" =~ ^[0-9]+$ ]]; } || n=0   # nouveau proxy : tout relire
-    docker exec "$c" cat /var/log/squid/aisbx.log > "$tmp" 2>/dev/null || { rm -f "$tmp"; exit 0; }
+    _aisbx_ctr exec "$c" cat /var/log/squid/aisbx.log > "$tmp" 2>/dev/null || { rm -f "$tmp"; exit 0; }
     total="$(wc -l < "$tmp")"
     [ "$total" -ge "$n" ] || n=0                                 # journal tronqué : tout relire
     # Lignes complètes seulement (NR <= total) ; refus = TCP_DENIED (ou NONE*/403 selon la version)
@@ -684,7 +758,7 @@ _aisbx_denied_report() {
 #   Lit : proj (+ celles de _aisbx_compose).  Retour : toujours 0.
 _aisbx_proxy_cleanup() {
   local running
-  running="$(docker ps -q --filter "label=com.docker.compose.project=$proj" --filter "label=com.docker.compose.oneoff=True" 2>/dev/null)"
+  running="$(_aisbx_ctr ps -q --filter "label=com.docker.compose.project=$proj" --filter "label=com.docker.compose.oneoff=True" 2>/dev/null)"
   [ -z "$running" ] && _aisbx_compose down --remove-orphans >/dev/null 2>&1
   return 0
 }
@@ -698,6 +772,7 @@ _aisbx_proxy_cleanup() {
 #   Retour : code de sortie de l'outil.
 _aisbx_run() {
   _aisbx_check_env || return 1
+  _aisbx_check_engine || return 1
   local tool="$1" id conf proj allow_file image modules=() modules_src modules_allow
   id="$(_aisbx_project_id)"
   conf="$AISBX_HOME/projects/$id"
@@ -709,8 +784,9 @@ _aisbx_run() {
   _aisbx_prepare_host || return 1
   _aisbx_check_image; [ $? = 1 ] && return 1   # obsolète (2) : simple avertissement
 
-  # 2. Fichiers Compose : base, modules actifs, sandbox.yml du projet, mode réseau ouvert
+  # 2. Fichiers Compose : base, Podman, modules actifs, sandbox.yml du projet, mode réseau ouvert
   local m extra_args=() run_args=() compose_args=(-f "$AISBX_HOME/docker-compose.base.yml")
+  [ "$(_aisbx_engine)" = podman ] && compose_args+=(-f "$AISBX_HOME/docker-compose.podman.yml")
   for m in "${modules[@]}"; do
     [ -f "$AISBX_HOME/modules/$m/compose.yml" ] && compose_args+=(-f "$AISBX_HOME/modules/$m/compose.yml")
   done
@@ -865,7 +941,8 @@ aisbx-root() {
 # Construit l'image de base (arguments supplémentaires transmis à docker build, ex. --no-cache)
 aisbx-build() {
   [ -n "$AISBX_HOME" ] || { _aisbx_err "AISBX_HOME non défini."; return 1; }
-  docker build \
+  _aisbx_check_cli || return 1
+  _aisbx_ctr build \
     --build-arg HOST_USER="$USER" \
     --build-arg HOST_UID="$(id -u)" \
     --build-arg HOST_GID="$(id -g)" \
@@ -997,7 +1074,11 @@ aisbx-netlog() {
   local c
   c="$(_aisbx_proxy_container "aisbx-$(_aisbx_project_id)")"
   [ -n "$c" ] || { _aisbx_err "aucun proxy actif pour ce projet (aucune session ouverte)."; return 1; }
-  docker exec "$c" tail -n 50 -f /var/log/squid/access.log
+  # Sans les tests de santé du proxy (127.0.0.1), toutes les 2 s avec Podman
+  _aisbx_ctr exec "$c" sh -c '
+    log=/var/log/squid/access.log
+    grep -v " 127\.0\.0\.1 NONE_NONE/" "$log" | tail -n 50
+    tail -n 0 -f "$log" | grep --line-buffered -v " 127\.0\.0\.1 NONE_NONE/"'
 }
 
 # Reprend l'écran d'une session ouverte sur le projet courant, depuis un autre terminal :
@@ -1011,14 +1092,14 @@ aisbx-join() {
   proj="aisbx-$(_aisbx_project_id)"
   while IFS='|' read -r name age; do
     # Sans TTY (aisbx-doctor --smoke) : pas d'écran à reprendre
-    [ "$(docker inspect -f '{{.Config.Tty}}' "$name" 2>/dev/null)" = true ] || continue
-    session="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$name" 2>/dev/null \
+    [ "$(_aisbx_ctr inspect -f '{{.Config.Tty}}' "$name" 2>/dev/null)" = true ] || continue
+    session="$(_aisbx_ctr inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$name" 2>/dev/null \
       | sed -n 's/^AISBX_LABEL=aisbx:[^:]*://p')"
     row="$(printf '%-8s %-50s %s' "${session:-?}" "$name" "$age")"
     names+=("$name")
     rows+=("$row")
     if [ -z "${1:-}" ] || [ "$1" = "$session" ] || [ "$1" = "$name" ]; then found+=("$name"); fi
-  done < <(docker ps --filter "label=com.docker.compose.project=$proj" --filter "label=com.docker.compose.oneoff=True" \
+  done < <(_aisbx_ctr ps --filter "label=com.docker.compose.project=$proj" --filter "label=com.docker.compose.oneoff=True" \
              --format '{{.Names}}|{{.RunningFor}}' 2>/dev/null)
 
   [ ${#names[@]} -gt 0 ] || { _aisbx_err "aucune session ouverte pour ce projet."; return 1; }
@@ -1034,7 +1115,7 @@ aisbx-join() {
 
   _aisbx_warn "Connexion à ${found[0]} : Ctrl-] puis d pour quitter. Clavier partagé : quitter l'outil ferme la session d'origine."
   # Ctrl-P Ctrl-Q (défaut de Docker) gênerait bash et les TUI, qui utilisent Ctrl-P
-  docker attach --sig-proxy=false --detach-keys='ctrl-],d' "${found[0]}"
+  _aisbx_ctr attach --sig-proxy=false --detach-keys='ctrl-],d' "${found[0]}"
 }
 
 # Connexions refusées par le proxy du projet courant, cumulées dans projects/<id>/proxy-filter/
@@ -1099,9 +1180,13 @@ aisbx-modules() {
 # des modules actifs dans la sandbox
 aisbx-doctor() {
   _aisbx_check_env || return 1
-  local ok=1 uid img legacy m modules=() modules_src smoke_args=()
+  local ok=1 engine uid img legacy m modules=() modules_src smoke_args=()
 
-  docker info >/dev/null 2>&1 && echo "✓ Docker répond" || { echo "✗ Docker ne répond pas"; ok=0; }
+  engine="$(_aisbx_engine)"
+  _aisbx_ctr info >/dev/null 2>&1 && echo "✓ $engine répond" || { echo "✗ $engine ne répond pas"; ok=0; }
+  if [ "$engine" = podman ]; then
+    _aisbx_check_engine && echo "✓ Podman : docker-compose, socket et limites de ressources disponibles" || ok=0
+  fi
   command -v jq >/dev/null 2>&1 && echo "✓ jq présent (contrôle de configuration)" || { echo "✗ jq absent : sudo apt install jq"; ok=0; }
 
   # Modules : défaut global, choix pour ce projet, puis diagnostic de chacun
@@ -1125,18 +1210,18 @@ aisbx-doctor() {
     echo "✗ Image absente : lancez aisbx-build"; ok=0
   else
     echo "✓ Image ai-sandbox:latest présente"
-    uid="$(docker run --rm --entrypoint id ai-sandbox:latest -u 2>/dev/null)"
+    uid="$(_aisbx_ctr run --rm --entrypoint id ai-sandbox:latest -u 2>/dev/null)"
     [ "$uid" = "$(id -u)" ] && echo "✓ UID de l'image = $uid" \
       || { echo "✗ UID de l'image ($uid) ≠ $(id -u) : lancez aisbx-build"; ok=0; }
     [ "$img" = 0 ] && echo "✓ Image à jour" || { echo "✗ Image obsolète : lancez aisbx-build"; ok=0; }
   fi
   _aisbx_prepare_host && echo "✓ Fichiers et dossiers montés présents sur l'hôte" || ok=0
   # Zones illisibles sans root : simple signalement, --smoke tranche (« proxy joignable »)
-  if systemctl is-active --quiet firewalld 2>/dev/null; then
+  if [ "$engine" = docker ] && systemctl is-active --quiet firewalld 2>/dev/null; then
     echo "- firewalld actif : les bridges Docker (docker0, br-*) doivent être dans la zone docker, sinon l'agent ne joint pas le proxy (« no route to host »). Voir README, Dépannage."
   fi
   # Volumes de l'ancien nommage (sbx-*) : plus utilisés, jamais supprimés automatiquement
-  legacy="$(docker system df -v --format '{{json .Volumes}}' 2>/dev/null \
+  [ "$engine" = docker ] && legacy="$(docker system df -v --format '{{json .Volumes}}' 2>/dev/null \
     | jq -r '.[]? | select(.Name | test("_sbx-")) | "\(.Name)\t\(.Size)"' 2>/dev/null)"
   if [ -n "$legacy" ]; then
     echo "- Volumes de l'ancien nommage (sbx), inutilisés :"

@@ -1,7 +1,12 @@
 # Tests du module claude (ajoutés à tests/smoke.sh par aisbx-doctor --smoke)
 echo "== Claude Code"
-deny  "~/.claude/settings.json en ro"       touch -c ~/.claude/settings.json
-deny  "~/.claude/statusline.sh en ro"       touch -c ~/.claude/statusline.sh
+for f in settings.json statusline.sh; do   # absents d'une installation neuve de Claude Code
+  if [ -e ~/.claude/"$f" ]; then
+    deny  "~/.claude/$f en ro"              touch -c ~/.claude/"$f"
+  else
+    echo "  - ~/.claude/$f absent de l'hôte : test ignoré"
+  fi
+done
 check "~/.claude éphémère (tmpfs)"          is_tmpfs "$HOME/.claude"
 # … mais l'état de session de Claude Code doit rester inscriptible
 for d in projects plans; do

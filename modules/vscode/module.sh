@@ -75,21 +75,21 @@ _aisbx_mod_vscode_doctor() {
 _aisbx_code_attach() {
   local name="$1" dir="$2" vol="$3" i commit hex err
   for i in $(seq 240); do   # 2 min : démarrage du proxy, voire construction de l'image du projet
-    [ "$(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null)" = true ] && break
+    [ "$(_aisbx_ctr inspect -f '{{.State.Running}}' "$name" 2>/dev/null)" = true ] && break
     sleep 0.5
   done
-  [ "$(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null)" = true ] || return 0   # session avortée
+  [ "$(_aisbx_ctr inspect -f '{{.State.Running}}' "$name" 2>/dev/null)" = true ] || return 0   # session avortée
 
   # Volume créé par une image sans ~/.vscode-server : Docker l'a laissé à root
-  if ! docker exec "$name" test -w /home/dev/.vscode-server 2>/dev/null; then
+  if ! _aisbx_ctr exec "$name" test -w /home/dev/.vscode-server 2>/dev/null; then
     _aisbx_err "VS Code : ~/.vscode-server n'est pas inscriptible dans la sandbox (volume $vol appartenant à root)."
     echo "   Réparez-le (session ouverte ou non), puis relancez aisbx-code :" >&2
-    echo "   docker run --rm --network none -u root -v $vol:/v --entrypoint chown ai-sandbox:latest $(id -u):$(id -g) /v" >&2
+    echo "   $(_aisbx_engine) run --rm --network none -u root -v $vol:/v --entrypoint chown ai-sandbox:latest $(id -u):$(id -g) /v" >&2
     return 0
   fi
 
   _aisbx_warn "VS Code : copie des extensions de WSL dans la sandbox (jusqu'à ~1 min à la première session du projet)…"
-  if ! err="$(docker exec "$name" bash -c '
+  if ! err="$(_aisbx_ctr exec "$name" bash -c '
     set -e
     if [ -d /opt/aisbx-vscode/extensions ]; then
       mkdir -p ~/.vscode-server/extensions
@@ -143,8 +143,8 @@ aisbx-code() {
   local id name
   id="$(_aisbx_project_id)"
   name="aisbx-$id-code"
-  if docker ps -aq --filter "name=^${name}\$" | grep -q .; then
-    _aisbx_err "session VS Code déjà ouverte pour ce projet ($name). Conteneur orphelin : docker rm -f $name"
+  if _aisbx_ctr ps -aq --filter "name=^${name}\$" | grep -q .; then
+    _aisbx_err "session VS Code déjà ouverte pour ce projet ($name). Conteneur orphelin : $(_aisbx_engine) rm -f $name"
     return 1
   fi
   ( _aisbx_code_attach "$name" "$PWD" "aisbx-${id}_aisbx-vscode" & )

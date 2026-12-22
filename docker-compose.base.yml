@@ -52,7 +52,7 @@ services:
       - NODE_USE_ENV_PROXY=1
 
   proxy:
-    image: ${AISBX_PROXY_IMAGE:-ubuntu/squid:latest}
+    image: ${AISBX_PROXY_IMAGE:-docker.io/ubuntu/squid:latest}
     networks: [aisbx-internal, aisbx-egress]
     volumes:
       - ${AISBX_HOME}/proxy/squid.conf:/etc/squid/squid.conf:ro

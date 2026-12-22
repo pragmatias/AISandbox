@@ -1,10 +1,12 @@
-# AI Sandbox (WSL2 + Docker)
+# AI Sandbox (WSL2 + Docker ou Podman)
 
 Environnement Docker isolé sur **Ubuntu 24.04** pour exécuter **Claude Code**, **OpenCode V2**, **Portctl** ou **VS Code** en réutilisant les binaires natifs, les sessions et la configuration de l'hôte **WSL2**, sans permettre à l'agent d'agir hors de la sandbox.
 
 Chaque outil est un **module** optionnel (`modules/<nom>/`) : n'activez que ceux que vous utilisez, globalement ou par projet, et ajoutez les vôtres (voir « Modules »).
 
 L'objectif : pouvoir lancer `--dangerously-skip-permissions` / `--auto` sereinement.
+
+**Vous débutez ?** Suivez le [guide du débutant](GUIDE_DEBUTANT.md), de l'installation de WSL2 à la première session.
 
 ## Vue d'ensemble
 
@@ -47,8 +49,10 @@ flowchart LR
 
 ```text
 ~/Work/Perso/AISandbox/
+├── GUIDE_DEBUTANT.md         # Prise en main pas à pas, sans prérequis
 ├── Dockerfile                # Image Ubuntu 24.04 (outils, Node LTS, uv, utilisateur dev aligné sur l'UID/GID WSL2, sans sudo)
 ├── docker-compose.base.yml   # Services "agent" (outil lancé) et "proxy" (seule sortie réseau)
+├── docker-compose.podman.yml # Override AISBX_ENGINE=podman : Podman rootless
 ├── docker-compose.open.yml   # Override AISBX_NET=open : Internet sans filtrage
 ├── bash_fun.sh               # Commandes aisbx-* à sourcer dans ~/.bashrc
 ├── modules/                  # Un module par outil (voir « Modules »)
@@ -136,7 +140,32 @@ aisbx-doctor --smoke    # vérifie l'installation, crée les fichiers montés ma
 
 Pour une image reproductible, épinglez la base : `aisbx-build --build-arg BASE_IMAGE=ubuntu:24.04@sha256:<digest>` (de même `NODE_IMAGE` et `UV_IMAGE`, ex. `--build-arg UV_IMAGE=ghcr.io/astral-sh/uv:<version>`). Le proxy peut aussi être épinglé : `export AISBX_PROXY_IMAGE=ubuntu/squid@sha256:<digest>`.
 
-Docker Engine ≥ 25 est requis (`start_interval` du healthcheck du proxy, qui évite d'attendre 2 s au lancement).
+Docker Engine ≥ 25 est requis (`start_interval` du healthcheck du proxy, qui évite d'attendre 2 s au lancement). Pour Podman, voir ci-dessous.
+
+### 4. Utiliser Podman à la place de Docker (facultatif)
+
+Le moteur est choisi par `AISBX_ENGINE` : `docker` (défaut) ou `podman`. Podman est pris en charge en **rootless** seulement, avec les mêmes protections. Prérequis :
+
+- `podman`, et le binaire autonome `docker-compose` ≥ 2 (Docker lui-même est inutile ; `podman-compose` ne convient pas, le contrôle de sécurité avant lancement dépend de la sortie JSON de `docker-compose`) ;
+- le socket utilisateur de Podman : `systemctl --user enable --now podman.socket` (systemd doit être actif dans WSL2) ;
+- les contrôleurs cgroup `cpu`, `memory` et `pids` délégués à votre utilisateur. Sans eux, les limites de ressources seraient inapplicables et le lancement est refusé. C'est le cas par défaut sur openSUSE ; pour les déléguer :
+
+  ```bash
+  sudo mkdir -p /etc/systemd/system/user@.service.d
+  printf '[Service]\nDelegate=cpu cpuset io memory pids\n' | sudo tee /etc/systemd/system/user@.service.d/90-aisbx-delegate.conf
+  sudo systemctl daemon-reload   # puis, depuis Windows : wsl --shutdown
+  ```
+
+Ajoutez ensuite `export AISBX_ENGINE=podman` à `~/.bashrc`, rechargez le shell, puis :
+
+```bash
+aisbx-build             # les images de Docker ne sont pas visibles de Podman
+aisbx-doctor --smoke
+```
+
+- Images, caches et volumes sont propres à chaque moteur : rien n'est repris de l'un à l'autre.
+- Un `sandbox.yml` qui monte le socket de Podman, ou change `userns_mode`, bloque le lancement.
+- VS Code : ajoutez `"dev.containers.dockerPath": "podman"` à vos réglages utilisateur.
 
 ---
 
@@ -180,6 +209,7 @@ AISBX_SSH=1 aisbx-claude          # relaie l'agent SSH (git push en SSH) ; charg
 AISBX_NET=open aisbx-shell        # Internet direct, sans filtrage (annoncé au lancement)
 AISBX_MASK=none aisbx-claude      # désactive le masquage des secrets ; ou AISBX_MASK=".env *.key secrets.json"
 AISBX_MEM=16g AISBX_CPUS=8 aisbx-claude
+AISBX_ENGINE=podman aisbx-shell   # Podman rootless au lieu de Docker (voir Installation § 4)
 AISBX_MODULES="opencode" aisbx-shell   # modules actifs pour cette session seulement (voir « Modules »)
 ```
 
@@ -440,7 +470,7 @@ Le reste de `~/.vscode-server/data` (`globalStorage`, jetons d'extensions, journ
 "remote.autoForwardPorts": false
 ```
 
-La première ligne fait utiliser le Docker de WSL ; les autres empêchent VS Code de transmettre vos identifiants git et Docker à la sandbox, et d'exposer ses ports sur l'hôte.
+Avec Podman, ajoutez aussi `"dev.containers.dockerPath": "podman"`. Ci-dessus, la première ligne fait utiliser le Docker (ou le Podman) de WSL ; les autres empêchent VS Code de transmettre vos identifiants git et Docker à la sandbox, et d'exposer ses ports sur l'hôte.
 
 **Connexion** : `aisbx-code` ouvre la fenêtre automatiquement. À défaut, depuis une fenêtre VS Code connectée à WSL : `Ctrl+Shift+P` → « Dev Containers: Attach to Running Container… » → `aisbx-<id>-code`, puis *File → Open Folder* → dossier du projet. La barre d'état affiche alors « Container aisbx-<id>-code ».
 

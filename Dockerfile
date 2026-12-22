@@ -1,7 +1,7 @@
 # Image de base épinglable pour une reconstruction reproductible :
 #   aisbx-build --build-arg BASE_IMAGE=ubuntu:24.04@sha256:<digest>
-ARG BASE_IMAGE=ubuntu:24.04
-ARG NODE_IMAGE=node:24-bookworm-slim
+ARG BASE_IMAGE=docker.io/library/ubuntu:24.04
+ARG NODE_IMAGE=docker.io/library/node:24-bookworm-slim
 ARG UV_IMAGE=ghcr.io/astral-sh/uv:latest
 
 FROM ${NODE_IMAGE} AS node
@@ -35,6 +35,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     openssh-client \
     netcat-openbsd \
     rsync \
+    pipx \
     && rm -rf /var/lib/apt/lists/* \
     && ln -s /usr/bin/fdfind /usr/local/bin/fd
 

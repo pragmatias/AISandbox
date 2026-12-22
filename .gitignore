@@ -1,3 +1,6 @@
 # État local de la sandbox (config par projet, known_hosts)
 projects/
 state/
+
+# Plans de travail (peuvent citer d'autres projets)
+plans/
